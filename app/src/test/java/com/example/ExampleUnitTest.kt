@@ -77,31 +77,74 @@ class ExampleUnitTest {
 
     @Test
     fun testSunPositionCalculations() {
-        val sun = SolarPhysicsEngine.calculateSunPosition(
+        // 1. Summer solstice noon at 35°N: elevation ~78.45°, zenith ~11.55°
+        val sunNoon = SolarPhysicsEngine.calculateSunPosition(
             latitudeDeg = 35.0,
-            dayOfYear = 172, // Summer solstice
-            hourOfDayDecimal = 12.0 // Solar noon
+            dayOfYear = 172,
+            hourOfDayDecimal = 12.0
         )
-        // At summer solstice noon at 35°N, sun elevation should be approximately 90 - (35 - 23.45) = 78.45°
-        assertTrue(sun.elevationDeg > 75.0)
-        assertTrue(sun.zenithDeg < 15.0)
+        assertTrue("Sun elevation at solar noon should be > 75°", sunNoon.elevationDeg > 75.0)
+        assertTrue("Sun zenith at solar noon should be < 15°", sunNoon.zenithDeg < 15.0)
+        // Midday sun in Northern Hemisphere MUST be due South (azimuth = 180°)
+        assertEquals(180.0, sunNoon.azimuthDeg, 1.5)
+
+        // 2. Morning sun at 9:00 AM at 35°N must be in the East (< 180°)
+        val sunMorning = SolarPhysicsEngine.calculateSunPosition(
+            latitudeDeg = 35.0,
+            dayOfYear = 172,
+            hourOfDayDecimal = 9.0
+        )
+        assertTrue("Morning sun azimuth should be in Eastern sky (< 180°), was ${sunMorning.azimuthDeg}", sunMorning.azimuthDeg < 180.0)
+        assertTrue("Morning sun azimuth should be > 60°", sunMorning.azimuthDeg > 60.0)
+
+        // 3. Afternoon sun at 3:00 PM (15:00) at 35°N must be in the West (> 180°)
+        val sunAfternoon = SolarPhysicsEngine.calculateSunPosition(
+            latitudeDeg = 35.0,
+            dayOfYear = 172,
+            hourOfDayDecimal = 15.0
+        )
+        assertTrue("Afternoon sun azimuth should be in Western sky (> 180°), was ${sunAfternoon.azimuthDeg}", sunAfternoon.azimuthDeg > 180.0)
+        assertTrue("Afternoon sun azimuth should be < 300°", sunAfternoon.azimuthDeg < 300.0)
+
+        // 4. Southern Hemisphere noon at 35°S: Sun must be due North (azimuth = 0° or 360°)
+        val sunSouthNoon = SolarPhysicsEngine.calculateSunPosition(
+            latitudeDeg = -35.0,
+            dayOfYear = 172,
+            hourOfDayDecimal = 12.0
+        )
+        assertTrue("Midday sun in Southern Hemisphere must be due North, was ${sunSouthNoon.azimuthDeg}",
+            sunSouthNoon.azimuthDeg <= 2.0 || sunSouthNoon.azimuthDeg >= 358.0)
     }
 
     @Test
-    fun testSolarLogEntryData() {
-        val entry = com.example.data.SolarLogEntry(
-            id = 1,
-            timestamp = 1700000000000L,
-            irradiance = 850.0,
-            powerW = 340.0,
-            voltageV = 32.5,
-            currentA = 10.46,
-            panelName = "400W Monocrystalline"
+    fun testAlignmentHysteresisTrigger() {
+        val trigger = com.example.dsp.HysteresisTrigger(
+            activateThreshold = 3.2f,
+            deactivateThreshold = 4.2f,
+            activeBelow = true
         )
-        assertEquals(850.0, entry.irradiance, 0.001)
-        assertEquals(340.0, entry.powerW, 0.001)
-        assertEquals(32.5, entry.voltageV, 0.001)
-        assertEquals(10.46, entry.currentA, 0.001)
+
+        assertFalse("Initial state should be inactive", trigger.isActive)
+
+        // Error above deactivate threshold -> remains false
+        assertFalse(trigger.update(5.0f))
+
+        // Error drops into hysteresis band (3.5°) from above -> still not active
+        assertFalse(trigger.update(3.5f))
+
+        // Error drops below activateThreshold (3.0° <= 3.2°) -> turns TRUE (lock acquired)
+        assertTrue(trigger.update(3.0f))
+
+        // Jitter within band (3.8° <= 4.2°) -> remains TRUE (avoids chattering!)
+        assertTrue(trigger.update(3.8f))
+        assertTrue(trigger.update(4.0f))
+
+        // Large tremor exits band (4.5° > 4.2°) -> turns FALSE (lock released)
+        assertFalse(trigger.update(4.5f))
+
+        // Drops back to 3.8° -> still FALSE until crossing 3.2° again
+        assertFalse(trigger.update(3.8f))
+        assertTrue(trigger.update(2.5f))
     }
 
     @Test

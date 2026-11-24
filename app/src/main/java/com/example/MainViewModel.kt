@@ -16,12 +16,14 @@ import android.os.VibratorManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.dsp.HysteresisTrigger
 import com.example.physics.ElectricalMetrics
 import com.example.physics.PanelConfig
 import com.example.physics.SolarPhysicsEngine
 import com.example.physics.SunPosition
 import com.example.sensor.SensorReadings
 import com.example.sensor.SolarSensorManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
@@ -108,8 +110,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(SolarUiState())
     val uiState: StateFlow<SolarUiState> = _uiState.asStateFlow()
 
+    private val alignmentTrigger = HysteresisTrigger(
+        activateThreshold = 3.2f,
+        deactivateThreshold = 4.2f,
+        activeBelow = true
+    )
     private var previousWasAligned = false
     private var lastCalculationTimeMs = System.currentTimeMillis()
+    private var energyAccumulationJob: Job? = null
 
     init {
         // Collect real hardware sensor readings exclusively (no simulator)
@@ -119,16 +127,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Energy accumulation and sun recalculation periodic ticker
-        viewModelScope.launch {
-            while (isActive) {
-                delay(1000)
-                updateAccumulatedEnergy()
-            }
-        }
-
-        sensorManager.startListening()
-        startLocationUpdates()
+        startSensors()
 
         // Detect real hardware sensor capabilities
         val initialReadings = sensorManager.readings.value
@@ -144,17 +143,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startSensors() {
         sensorManager.startListening()
         startLocationUpdates()
+        startEnergyAccumulation()
     }
 
     fun stopSensors() {
         sensorManager.stopListening()
         stopLocationUpdates()
+        stopEnergyAccumulation()
     }
 
     override fun onCleared() {
         super.onCleared()
-        sensorManager.stopListening()
-        stopLocationUpdates()
+        stopSensors()
+    }
+
+    private fun startEnergyAccumulation() {
+        lastCalculationTimeMs = System.currentTimeMillis()
+        if (energyAccumulationJob?.isActive != true) {
+            energyAccumulationJob = viewModelScope.launch {
+                while (isActive) {
+                    delay(1000)
+                    updateAccumulatedEnergy()
+                }
+            }
+        }
+    }
+
+    private fun stopEnergyAccumulation() {
+        energyAccumulationJob?.cancel()
+        energyAccumulationJob = null
     }
 
     private fun handleRealSensorReadings(readings: SensorReadings) {
@@ -198,7 +215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         // 4. Plane of Array (POA) Irradiance (direct measurement on panel plane)
-        val (poaIrradiance, aoiDeg) = SolarPhysicsEngine.calculatePoaIrradiance(
+        val (poaIrradiance, _) = SolarPhysicsEngine.calculatePoaIrradiance(
             gRaw = gRaw,
             tiltBetaDeg = tilt.toDouble(),
             panelAzimuthGammaDeg = azimuth.toDouble(),
@@ -206,15 +223,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isDirectPoaMode = true
         )
 
-        // 5. Electrical Single-Diode Approximations
-        val electrical = SolarPhysicsEngine.calculateElectricalMetrics(
-            poaIrradiance = poaIrradiance,
-            panel = state.selectedPanel,
-            cellTempC = 35.0,
-            aoiDeg = aoiDeg
-        )
-
-        // 6. Optimal Sun Alignment & Current Maximization calculations
+        // 5. Optimal Sun Alignment & Current Maximization calculations
         val optTilt = sun.zenithDeg.toFloat()
         val optAzimuth = sun.azimuthDeg.toFloat()
 
@@ -226,13 +235,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentCaptureRatio = max(0.0, min(1.0, cosTheta))
         val aoiAngleDeg = Math.toDegrees(Math.acos(currentCaptureRatio))
 
+        // 6. Electrical Single-Diode Approximations with real AOI
+        val electrical = SolarPhysicsEngine.calculateElectricalMetrics(
+            poaIrradiance = poaIrradiance,
+            panel = state.selectedPanel,
+            cellTempC = 35.0,
+            aoiDeg = aoiAngleDeg
+        )
+
         val maxPossibleCurrentA = state.selectedPanel.imp * (gRaw / 1000.0)
         val orientationCurrentA = maxPossibleCurrentA * currentCaptureRatio
 
         val tiltDiff = abs(tilt - optTilt)
         val azimuthDiff = min(abs(azimuth - optAzimuth), 360f - abs(azimuth - optAzimuth))
         val totalAlignmentError = sqrt((tiltDiff * tiltDiff) + (azimuthDiff * azimuthDiff))
-        val isAligned = totalAlignmentError <= 3.5f
+        val isAligned = alignmentTrigger.update(totalAlignmentError)
 
         if (isAligned && !previousWasAligned) {
             triggerHapticClick()
@@ -240,7 +257,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         previousWasAligned = isAligned
 
         // Track real physical peak sunlight angle
-        val isNewPeak = poaIrradiance > state.peakIrradianceObserved && poaIrradiance > 50.0
+        val isNewPeak = poaIrradiance > state.peakIrradianceObserved && poaIrradiance > 0.0
         val newPeak = if (isNewPeak) poaIrradiance else state.peakIrradianceObserved
         val peakTilt = if (isNewPeak) tilt else state.measuredPeakTiltDeg
         val peakAzimuth = if (isNewPeak) azimuth else state.measuredPeakAzimuthDeg

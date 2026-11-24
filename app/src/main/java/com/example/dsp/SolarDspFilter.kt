@@ -40,6 +40,7 @@ class SolarDspFilter(
      * Filters raw ambient light sensor lux through a 3-tap median de-glitcher
      * followed by an adaptive low-pass EMA filter.
      */
+    @Synchronized
     fun filterLux(rawLux: Float): Float {
         val clampedLux = rawLux.coerceAtLeast(0f)
 
@@ -81,6 +82,7 @@ class SolarDspFilter(
     /**
      * Filters device tilt angle (degrees from flat ground, 0° to 180°).
      */
+    @Synchronized
     fun filterTilt(rawTiltDeg: Float): Float {
         val previous = smoothedTilt
         if (previous == null) {
@@ -95,6 +97,7 @@ class SolarDspFilter(
     /**
      * Filters device roll angle (degrees).
      */
+    @Synchronized
     fun filterRoll(rawRollDeg: Float): Float {
         val previous = smoothedRoll
         if (previous == null) {
@@ -110,6 +113,7 @@ class SolarDspFilter(
      * Circular vector low-pass filter for compass azimuth [0, 360).
      * Filters sin(theta) and cos(theta) independently to avoid 359° <-> 1° wrap-around errors.
      */
+    @Synchronized
     fun filterAzimuth(rawAzimuthDeg: Float): Float {
         val normalized = ((rawAzimuthDeg % 360f) + 360f) % 360f
         val rad = normalized * (PI / 180.0)
@@ -141,6 +145,7 @@ class SolarDspFilter(
     /**
      * Resets all filter buffers and history states.
      */
+    @Synchronized
     fun reset() {
         luxWindow.clear()
         smoothedLux = null
@@ -152,5 +157,55 @@ class SolarDspFilter(
 
     private fun medianOfThree(a: Float, b: Float, c: Float): Float {
         return maxOf(minOf(a, b), minOf(maxOf(a, b), c))
+    }
+}
+
+/**
+ * Digital Hysteresis Comparator (Schmitt Trigger) to eliminate threshold chattering.
+ *
+ * - When activeBelow = true (e.g. Alignment Lock):
+ *     Turns ON when value <= activateThreshold, turns OFF only when value > deactivateThreshold.
+ */
+class HysteresisTrigger(
+    val activateThreshold: Float,
+    val deactivateThreshold: Float,
+    val activeBelow: Boolean = true
+) {
+    init {
+        if (activeBelow) {
+            require(activateThreshold <= deactivateThreshold) {
+                "For activeBelow=true, activateThreshold must be <= deactivateThreshold."
+            }
+        } else {
+            require(activateThreshold >= deactivateThreshold) {
+                "For activeBelow=false, activateThreshold must be >= deactivateThreshold."
+            }
+        }
+    }
+
+    var isActive: Boolean = false
+        private set
+
+    @Synchronized
+    fun update(value: Float): Boolean {
+        isActive = if (activeBelow) {
+            when {
+                !isActive && value <= activateThreshold -> true
+                isActive && value > deactivateThreshold -> false
+                else -> isActive
+            }
+        } else {
+            when {
+                !isActive && value >= activateThreshold -> true
+                isActive && value < deactivateThreshold -> false
+                else -> isActive
+            }
+        }
+        return isActive
+    }
+
+    @Synchronized
+    fun reset() {
+        isActive = false
     }
 }

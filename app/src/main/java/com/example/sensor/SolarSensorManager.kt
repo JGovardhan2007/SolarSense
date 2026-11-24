@@ -5,10 +5,12 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
 import com.example.dsp.SolarDspFilter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.max
 import kotlin.math.min
@@ -55,7 +57,9 @@ class SolarSensorManager(context: Context) : SensorEventListener {
     private val rotationMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
     private var isListening = false
+    private var lastOrientationEmitTime = 0L
 
+    @Synchronized
     fun setDspSmoothingEnabled(enabled: Boolean) {
         if (dspEnabled == enabled) return
         dspEnabled = enabled
@@ -89,6 +93,7 @@ class SolarSensorManager(context: Context) : SensorEventListener {
         }
     }
 
+    @Synchronized
     fun startListening() {
         if (isListening) return
         isListening = true
@@ -102,6 +107,7 @@ class SolarSensorManager(context: Context) : SensorEventListener {
         }
     }
 
+    @Synchronized
     fun stopListening() {
         if (!isListening) return
         isListening = false
@@ -127,6 +133,7 @@ class SolarSensorManager(context: Context) : SensorEventListener {
                 )
             }
             Sensor.TYPE_ROTATION_VECTOR -> {
+                val now = SystemClock.elapsedRealtime()
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
                 SensorManager.getOrientation(rotationMatrix, orientationAngles)
 
@@ -137,7 +144,6 @@ class SolarSensorManager(context: Context) : SensorEventListener {
                 }
 
                 // Tilt angle from flat ground (0° = flat screen facing up, 90° = vertical)
-                // R[8] represents cos(angle between device z-axis and gravity vertical)
                 val cosZ = min(1.0, max(-1.0, rotationMatrix[8].toDouble()))
                 val rawTilt = Math.toDegrees(acos(cosZ)).toFloat()
 
@@ -146,6 +152,15 @@ class SolarSensorManager(context: Context) : SensorEventListener {
                 lastRawTilt = rawTilt
                 lastRawAzimuth = rawAzimuth
                 lastRawRoll = rawRoll
+
+                // Throttle StateFlow updates to ~20 Hz (50 ms) unless orientation change is significant (> 1°)
+                val current = _readings.value
+                val isSignificantChange = abs(rawTilt - current.tiltDegrees) > 1.0f ||
+                        abs(rawAzimuth - current.azimuthDegrees) > 1.0f
+                if (now - lastOrientationEmitTime < 50L && !isSignificantChange) {
+                    return
+                }
+                lastOrientationEmitTime = now
 
                 val outputTilt = if (dspEnabled) dspFilter.filterTilt(rawTilt) else rawTilt
                 val outputAzimuth = if (dspEnabled) dspFilter.filterAzimuth(rawAzimuth) else rawAzimuth

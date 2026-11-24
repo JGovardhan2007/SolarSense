@@ -1,6 +1,6 @@
 {
   "name": "SolarSense",
-  "description": "Instant solar irradiance meter and photovoltaic (PV) power predictor with historical data logging and trend analytics.",
+  "description": "Instant solar irradiance meter, photovoltaic (PV) power predictor, and real-time sun alignment guide using hardware sensors and astronomical solar positioning.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

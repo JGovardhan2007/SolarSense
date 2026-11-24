@@ -157,7 +157,7 @@ object SolarPhysicsEngine {
         // Calculate Solar Time if GPS longitude is available
         val effectiveHourDecimal = if (useLongitudeCorrection) {
             val tz = Calendar.getInstance().timeZone
-            val tzOffsetHours = (tz.rawOffset + (if (tz.inDaylightTime(java.util.Date())) tz.dstSavings else 0)) / 3600000.0
+            val tzOffsetHours = tz.getOffset(System.currentTimeMillis()) / 3600000.0
             val standardMeridianDeg = tzOffsetHours * 15.0
             val bRad = Math.toRadians((360.0 / 365.0) * (dayOfYear - 81))
             val eotMinutes = 9.87 * sin(2 * bRad) - 7.53 * cos(bRad) - 1.5 * sin(bRad)
@@ -176,17 +176,15 @@ object SolarPhysicsEngine {
         val elevationDeg = Math.toDegrees(elevationRad)
         val zenithDeg = max(0.0, 90.0 - elevationDeg)
 
-        // Solar Azimuth gamma_s
-        val cosAzimuth = if (cos(elevationRad) > 1e-4) {
-            (sinElevation * sin(latRad) - sin(deltaRad)) / (cos(elevationRad) * cos(latRad))
-        } else {
-            1.0
-        }
-        val clampedCos = max(-1.0, min(1.0, cosAzimuth))
-        var azimuthDeg = Math.toDegrees(acos(clampedCos))
-        // Adjust for morning vs afternoon
-        if (effectiveHourDecimal < 12.0) {
-            azimuthDeg = 360.0 - azimuthDeg
+        // Standard Compass Navigation Azimuth (0° = North, 90° = East, 180° = South, 270° = West)
+        // Works universally across both Northern and Southern hemispheres
+        val sinOmega = sin(omegaRad)
+        val cosOmega = cos(omegaRad)
+        val x = -cos(deltaRad) * sinOmega
+        val y = cos(latRad) * sin(deltaRad) - sin(latRad) * cos(deltaRad) * cosOmega
+        var azimuthDeg = Math.toDegrees(atan2(x, y))
+        if (azimuthDeg < 0.0) {
+            azimuthDeg += 360.0
         }
 
         return SunPosition(
@@ -209,10 +207,6 @@ object SolarPhysicsEngine {
         isDirectPoaMode: Boolean = false
     ): Pair<Double, Double> {
         if (gRaw <= 0.0) return Pair(0.0, 90.0)
-        if (isDirectPoaMode) {
-            // Sensor is already in Plane of Array
-            return Pair(gRaw, 0.0)
-        }
 
         val thetaZRad = Math.toRadians(sun.zenithDeg)
         val betaRad = Math.toRadians(tiltBetaDeg)
@@ -222,14 +216,14 @@ object SolarPhysicsEngine {
         val clampedCos = max(0.0, min(1.0, cosTheta))
         val aoiDeg = Math.toDegrees(acos(clampedCos))
 
-        val gPoa = gRaw * clampedCos
+        val gPoa = if (isDirectPoaMode) gRaw else (gRaw * clampedCos)
         return Pair(gPoa, aoiDeg)
     }
 
     /**
      * Computes single-diode PV electrical metrics:
      * Imp = Imp,STC * (G_POA / 1000)
-     * Vmp = Vmp,STC * [1 - 0.0035 * (Tcell - 25)] + 0.05 * ln(max(0.01, G_POA / 1000))
+     * Vmp = Vmp,STC * [1 - tempCoeff * (Tcell - 25)] + voltageLogShift
      * P = Imp * Vmp
      */
     fun calculateElectricalMetrics(
@@ -255,7 +249,10 @@ object SolarPhysicsEngine {
 
         val tempCoeff = abs(panel.tempCoeffPercent) / 100.0
         val tempDerate = 1.0 - tempCoeff * (cellTempC - 25.0)
-        val voltageLogShift = 0.05 * ln(max(0.01, effectiveSunRatio))
+
+        // Physically realistic silicon module logarithmic voltage shift scaled with operating voltage
+        val voltageLogFactor = (panel.vmp / 30.0) * 0.85
+        val voltageLogShift = voltageLogFactor * ln(max(0.01, effectiveSunRatio))
         val vmp = max(0.0, panel.vmp * tempDerate + voltageLogShift)
 
         val powerW = max(0.0, imp * vmp)
