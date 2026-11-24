@@ -1,0 +1,292 @@
+package com.example.physics
+
+import java.util.Calendar
+import kotlin.math.*
+
+data class PanelConfig(
+    val id: String,
+    val name: String,
+    val description: String,
+    val ratedWatts: Double,
+    val vmp: Double,
+    val imp: Double,
+    val tempCoeffPercent: Double = -0.35, // -0.35% / °C
+    val areaM2: Double = 1.8,
+    val scenario: String = "Solar System",
+    val powerCapabilities: String = "Supplies clean solar power."
+) {
+    companion object {
+        val PRESET_INDUSTRIAL_550W = PanelConfig(
+            id = "ind_550w",
+            name = "Industrial Commercial",
+            scenario = "Commercial & Utility Farm",
+            description = "550W High-output commercial bifacial module",
+            ratedWatts = 550.0,
+            vmp = 41.8,
+            imp = 13.16,
+            tempCoeffPercent = -0.34,
+            areaM2 = 2.6,
+            powerCapabilities = "Powers heavy commercial and industrial facility loads or grid-scale solar farm arrays."
+        )
+
+        val PRESET_ROOFTOP_400W = PanelConfig(
+            id = "roof_400w",
+            name = "Home Rooftop Panel",
+            scenario = "Residential Grid-Tie",
+            description = "Standard 400W residential rooftop module",
+            ratedWatts = 400.0,
+            vmp = 31.2,
+            imp = 12.82,
+            tempCoeffPercent = -0.35,
+            areaM2 = 2.0,
+            powerCapabilities = "Runs household refrigerator, desktop PC, home Wi-Fi router, and LED lighting."
+        )
+
+        val PRESET_BALCONY_300W = PanelConfig(
+            id = "balcony_300w",
+            name = "Balcony Station",
+            scenario = "Apartment Micro-Inverter",
+            description = "Plug-in 300W balcony solar kit",
+            ratedWatts = 300.0,
+            vmp = 34.0,
+            imp = 8.82,
+            tempCoeffPercent = -0.35,
+            areaM2 = 1.5,
+            powerCapabilities = "Powers home office workstations, TV, fans, and offsets daily apartment base electricity load."
+        )
+
+        val PRESET_CAMPING_100W = PanelConfig(
+            id = "camp_100w",
+            name = "RV & Camping Kit",
+            scenario = "Portable 12V Battery",
+            description = "100W portable folding panel",
+            ratedWatts = 100.0,
+            vmp = 18.0,
+            imp = 5.55,
+            tempCoeffPercent = -0.38,
+            areaM2 = 0.65,
+            powerCapabilities = "Charges portable power station, 12V camping cooler/fridge, drone batteries, and 3 phones."
+        )
+
+        val PRESET_RESIDENTIAL_400W = PRESET_ROOFTOP_400W
+
+        val ALL_PRESETS = listOf(
+            PRESET_INDUSTRIAL_550W,
+            PRESET_ROOFTOP_400W,
+            PRESET_BALCONY_300W,
+            PRESET_CAMPING_100W
+        )
+
+        fun createFromWatts(watts: Double): PanelConfig {
+            val clampedWatts = watts.coerceIn(10.0, 3000.0)
+            val vmp = when {
+                clampedWatts <= 50.0 -> 12.0
+                clampedWatts <= 180.0 -> 18.0
+                else -> 34.0
+            }
+            val imp = clampedWatts / vmp
+            val area = clampedWatts / 200.0
+            val capabilities = when {
+                clampedWatts < 50.0 -> "Directly charges phones, USB battery banks, camera batteries, and camping lights."
+                clampedWatts < 150.0 -> "Runs 12V camping coolers, charges laptops, drone batteries, and portable power banks."
+                clampedWatts < 350.0 -> "Runs home office workstations, TV, fans, or charges an electric bike/scooter battery."
+                else -> "Powers home refrigerators, desktop computers, household electronics, or feeds into home grid."
+            }
+
+            return PanelConfig(
+                id = "custom",
+                name = "${clampedWatts.toInt()}W Custom Panel",
+                scenario = "Custom Setup",
+                description = "User configured ${clampedWatts.toInt()}W module",
+                ratedWatts = clampedWatts,
+                vmp = vmp,
+                imp = imp,
+                tempCoeffPercent = -0.35,
+                areaM2 = area,
+                powerCapabilities = capabilities
+            )
+        }
+    }
+}
+
+data class SunPosition(
+    val zenithDeg: Double,
+    val elevationDeg: Double,
+    val azimuthDeg: Double
+)
+
+data class ElectricalMetrics(
+    val poaIrradiance: Double, // W/m²
+    val livePowerW: Double,    // W
+    val impA: Double,          // Operating Current (A)
+    val vmpV: Double,          // Operating Voltage (V)
+    val projectedDailyKwh: Double,
+    val aoiDeg: Double,
+    val efficiencyPercent: Double
+)
+
+object SolarPhysicsEngine {
+
+    const val LUX_TO_IRRADIANCE_FACTOR = 116.0 // Standard AM1.5 solar spectrum: 116 lux per W/m²
+    const val DEFAULT_DIFFUSER_FACTOR = 5.2f
+
+    /**
+     * Converts calibrated Lux to raw global irradiance (W/m²).
+     */
+    fun luxToRawIrradiance(lux: Double): Double {
+        if (lux <= 0.0) return 0.0
+        return lux / LUX_TO_IRRADIANCE_FACTOR
+    }
+
+    /**
+     * Computes the Sun's position (Zenith, Elevation, Azimuth) for a given latitude,
+     * day of year, and hour of day.
+     */
+    fun calculateSunPosition(
+        latitudeDeg: Double = 35.0,
+        longitudeDeg: Double = 0.0,
+        useLongitudeCorrection: Boolean = false,
+        dayOfYear: Int = Calendar.getInstance().get(Calendar.DAY_OF_YEAR),
+        hourOfDayDecimal: Double = getCurrentHourOfDayDecimal()
+    ): SunPosition {
+        val latRad = Math.toRadians(latitudeDeg)
+
+        // Solar Declination delta (Spencer / Cooper model)
+        val deltaRad = Math.toRadians(23.45 * sin(Math.toRadians(360.0 / 365.0 * (284 + dayOfYear))))
+
+        // Calculate Solar Time if GPS longitude is available
+        val effectiveHourDecimal = if (useLongitudeCorrection) {
+            val tz = Calendar.getInstance().timeZone
+            val tzOffsetHours = (tz.rawOffset + (if (tz.inDaylightTime(java.util.Date())) tz.dstSavings else 0)) / 3600000.0
+            val standardMeridianDeg = tzOffsetHours * 15.0
+            val bRad = Math.toRadians((360.0 / 365.0) * (dayOfYear - 81))
+            val eotMinutes = 9.87 * sin(2 * bRad) - 7.53 * cos(bRad) - 1.5 * sin(bRad)
+            val timeCorrectionHours = ((longitudeDeg - standardMeridianDeg) * 4.0 + eotMinutes) / 60.0
+            (hourOfDayDecimal + timeCorrectionHours + 24.0) % 24.0
+        } else {
+            hourOfDayDecimal
+        }
+
+        // Hour angle omega: 15° per hour from solar noon (12:00)
+        val omegaRad = Math.toRadians(15.0 * (effectiveHourDecimal - 12.0))
+
+        // Solar altitude angle alpha
+        val sinElevation = sin(latRad) * sin(deltaRad) + cos(latRad) * cos(deltaRad) * cos(omegaRad)
+        val elevationRad = asin(max(-1.0, min(1.0, sinElevation)))
+        val elevationDeg = Math.toDegrees(elevationRad)
+        val zenithDeg = max(0.0, 90.0 - elevationDeg)
+
+        // Solar Azimuth gamma_s
+        val cosAzimuth = if (cos(elevationRad) > 1e-4) {
+            (sinElevation * sin(latRad) - sin(deltaRad)) / (cos(elevationRad) * cos(latRad))
+        } else {
+            1.0
+        }
+        val clampedCos = max(-1.0, min(1.0, cosAzimuth))
+        var azimuthDeg = Math.toDegrees(acos(clampedCos))
+        // Adjust for morning vs afternoon
+        if (effectiveHourDecimal < 12.0) {
+            azimuthDeg = 360.0 - azimuthDeg
+        }
+
+        return SunPosition(
+            zenithDeg = zenithDeg,
+            elevationDeg = max(0.0, elevationDeg),
+            azimuthDeg = azimuthDeg
+        )
+    }
+
+    /**
+     * Angle of Incidence (AOI) Correction:
+     * cos(theta) = cos(theta_z)*cos(beta) + sin(theta_z)*sin(beta)*cos(gamma_s - gamma)
+     * G_POA = G_raw * max(0, cos(theta))
+     */
+    fun calculatePoaIrradiance(
+        gRaw: Double,
+        tiltBetaDeg: Double,
+        panelAzimuthGammaDeg: Double,
+        sun: SunPosition,
+        isDirectPoaMode: Boolean = false
+    ): Pair<Double, Double> {
+        if (gRaw <= 0.0) return Pair(0.0, 90.0)
+        if (isDirectPoaMode) {
+            // Sensor is already in Plane of Array
+            return Pair(gRaw, 0.0)
+        }
+
+        val thetaZRad = Math.toRadians(sun.zenithDeg)
+        val betaRad = Math.toRadians(tiltBetaDeg)
+        val gammaDiffRad = Math.toRadians(sun.azimuthDeg - panelAzimuthGammaDeg)
+
+        val cosTheta = cos(thetaZRad) * cos(betaRad) + sin(thetaZRad) * sin(betaRad) * cos(gammaDiffRad)
+        val clampedCos = max(0.0, min(1.0, cosTheta))
+        val aoiDeg = Math.toDegrees(acos(clampedCos))
+
+        val gPoa = gRaw * clampedCos
+        return Pair(gPoa, aoiDeg)
+    }
+
+    /**
+     * Computes single-diode PV electrical metrics:
+     * Imp = Imp,STC * (G_POA / 1000)
+     * Vmp = Vmp,STC * [1 - 0.0035 * (Tcell - 25)] + 0.05 * ln(max(0.01, G_POA / 1000))
+     * P = Imp * Vmp
+     */
+    fun calculateElectricalMetrics(
+        poaIrradiance: Double,
+        panel: PanelConfig,
+        cellTempC: Double = 35.0,
+        aoiDeg: Double = 0.0
+    ): ElectricalMetrics {
+        if (poaIrradiance <= 0.01) {
+            return ElectricalMetrics(
+                poaIrradiance = 0.0,
+                livePowerW = 0.0,
+                impA = 0.0,
+                vmpV = 0.0,
+                projectedDailyKwh = 0.0,
+                aoiDeg = aoiDeg,
+                efficiencyPercent = 0.0
+            )
+        }
+
+        val effectiveSunRatio = poaIrradiance / 1000.0
+        val imp = panel.imp * effectiveSunRatio
+
+        val tempCoeff = abs(panel.tempCoeffPercent) / 100.0
+        val tempDerate = 1.0 - tempCoeff * (cellTempC - 25.0)
+        val voltageLogShift = 0.05 * ln(max(0.01, effectiveSunRatio))
+        val vmp = max(0.0, panel.vmp * tempDerate + voltageLogShift)
+
+        val powerW = max(0.0, imp * vmp)
+
+        // Efficiency: Power / (G_POA * Area)
+        val inputSolarPower = poaIrradiance * panel.areaM2
+        val efficiency = if (inputSolarPower > 0.0) {
+            min(25.0, (powerW / inputSolarPower) * 100.0)
+        } else 0.0
+
+        // Daily yield estimation based on 4.5 peak sun hours standard with current irradiance derating
+        // Projected daily kWh = (Rated Watts * Peak Sun Hours * (POA / 1000) * System derate 0.85) / 1000
+        val psh = 4.8 // standard clear/temperate peak sun hours
+        val systemDerate = 0.86
+        val dailyKwh = (panel.ratedWatts * psh * effectiveSunRatio * systemDerate) / 1000.0
+
+        return ElectricalMetrics(
+            poaIrradiance = poaIrradiance,
+            livePowerW = powerW,
+            impA = imp,
+            vmpV = vmp,
+            projectedDailyKwh = max(0.0, dailyKwh),
+            aoiDeg = aoiDeg,
+            efficiencyPercent = efficiency
+        )
+    }
+
+    private fun getCurrentHourOfDayDecimal(): Double {
+        val cal = Calendar.getInstance()
+        val hours = cal.get(Calendar.HOUR_OF_DAY)
+        val minutes = cal.get(Calendar.MINUTE)
+        return hours + (minutes / 60.0)
+    }
+}

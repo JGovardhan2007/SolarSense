@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    
+    <!-- Central Rising Sun Core -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M54,44m-14,0a14,14 0 1,0 28,0a14,14 0 1,0 -28,0" />
+    <path
+        android:fillColor="#FDE047"
+        android:pathData="M54,44m-9,0a9,9 0 1,0 18,0a9,9 0 1,0 -18,0" />
+
+    <!-- Sun Rays -->
+    <!-- Top -->
+    <path
+        android:pathData="M54,23 L54,28"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#F59E0B" />
+    <!-- Top-Left -->
+    <path
+        android:pathData="M39,29 L42.5,32.5"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#F59E0B" />
+    <!-- Top-Right -->
+    <path
+        android:pathData="M69,29 L65.5,32.5"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#F59E0B" />
+    <!-- Left -->
+    <path
+        android:pathData="M33,44 L38,44"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#F59E0B" />
+    <!-- Right -->
+    <path
+        android:pathData="M70,44 L75,44"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#F59E0B" />
+
+    <!-- Solar PV Panel (Perspective Base) -->
+    <!-- Frame -->
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#F59E0B"
+        android:strokeWidth="2.5"
+        android:pathData="M36,60 L72,60 L80,78 L28,78 Z" />
+
+    <!-- Panel Vertical Grid Dividing Lines -->
+    <path
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:pathData="M48,60 L45,78" />
+    <path
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:pathData="M60,60 L63,78" />
+
+    <!-- Panel Horizontal Grid Dividing Line -->
+    <path
+        android:strokeColor="#FBBF24"
+        android:strokeWidth="1.5"
+        android:pathData="M32,69 L76,69" />
+
+    <!-- Radiant Ray Highlight Arc -->
+    <path
+        android:pathData="M31,44 A23,23 0 0,1 77,44"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#60FDE047"
+        android:fillColor="#00000000" />
+</vector>
