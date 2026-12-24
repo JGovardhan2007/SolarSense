@@ -112,7 +112,8 @@ data class PanelConfig(
 data class SunPosition(
     val zenithDeg: Double,
     val elevationDeg: Double,
-    val azimuthDeg: Double
+    val azimuthDeg: Double,
+    val isDaylight: Boolean = elevationDeg > 0.0
 )
 
 data class ElectricalMetrics(
@@ -154,7 +155,8 @@ object SolarPhysicsEngine {
         // Solar Declination delta (Spencer / Cooper model)
         val deltaRad = Math.toRadians(23.45 * sin(Math.toRadians(360.0 / 365.0 * (284 + dayOfYear))))
 
-        // Calculate Solar Time if GPS longitude is available
+        // Calculate Solar Time if GPS longitude is available.
+        // tz.getOffset(...) includes DST when active, matching Calendar.HOUR_OF_DAY so DST cancels out.
         val effectiveHourDecimal = if (useLongitudeCorrection) {
             val tz = Calendar.getInstance().timeZone
             val tzOffsetHours = tz.getOffset(System.currentTimeMillis()) / 3600000.0
@@ -190,8 +192,21 @@ object SolarPhysicsEngine {
         return SunPosition(
             zenithDeg = zenithDeg,
             elevationDeg = max(0.0, elevationDeg),
-            azimuthDeg = azimuthDeg
+            azimuthDeg = azimuthDeg,
+            isDaylight = elevationDeg > 0.0
         )
+    }
+
+    /**
+     * Estimates PV cell temperature using the standard NOCT thermal model:
+     * T_cell = T_ambient + ((NOCT - 20) / 800) * G_POA
+     */
+    fun estimateCellTempC(
+        poaIrradiance: Double,
+        ambientTempC: Double = 25.0,
+        noctC: Double = 45.0
+    ): Double {
+        return ambientTempC + ((noctC - 20.0) / 800.0) * poaIrradiance.coerceAtLeast(0.0)
     }
 
     /**
@@ -221,7 +236,7 @@ object SolarPhysicsEngine {
     }
 
     /**
-     * Computes single-diode PV electrical metrics:
+     * Computes empirical irradiance- and temperature-derated PV electrical metrics:
      * Imp = Imp,STC * (G_POA / 1000)
      * Vmp = Vmp,STC * [1 - tempCoeff * (Tcell - 25)] + voltageLogShift
      * P = Imp * Vmp
@@ -263,9 +278,7 @@ object SolarPhysicsEngine {
             min(25.0, (powerW / inputSolarPower) * 100.0)
         } else 0.0
 
-        // Daily yield estimation based on 4.5 peak sun hours standard with current irradiance derating
-        // Projected daily kWh = (Rated Watts * Peak Sun Hours * (POA / 1000) * System derate 0.85) / 1000
-        val psh = 4.8 // standard clear/temperate peak sun hours
+        val psh = 4.8
         val systemDerate = 0.86
         val dailyKwh = (panel.ratedWatts * psh * effectiveSunRatio * systemDerate) / 1000.0
 
@@ -278,6 +291,74 @@ object SolarPhysicsEngine {
             aoiDeg = aoiDeg,
             efficiencyPercent = efficiency
         )
+    }
+
+    /**
+     * Integrates clear-sky solar irradiance and PV power output from sunrise to sunset
+     * for a given latitude, day of year, and panel tilt/azimuth orientation.
+     * Uses Kasten-Young air mass, Meinel clear-sky DNI, isotropic sky diffuse,
+     * and NOCT cell temperature modeling.
+     */
+    fun calculateClearSkyDailyYieldKwh(
+        panel: PanelConfig,
+        latitudeDeg: Double,
+        tiltBetaDeg: Double,
+        panelAzimuthGammaDeg: Double,
+        dayOfYear: Int = Calendar.getInstance().get(Calendar.DAY_OF_YEAR),
+        ambientTempC: Double = 25.0,
+        systemDerate: Double = 0.86
+    ): Double {
+        val dtHours = 0.25 // 15-minute integration steps
+        val steps = 96
+        val betaRad = Math.toRadians(tiltBetaDeg.coerceIn(0.0, 90.0))
+        val skyViewFactor = (1.0 + cos(betaRad)) / 2.0
+        var totalKwh = 0.0
+
+        for (i in 0 until steps) {
+            val hour = (i + 0.5) * dtHours
+            val sun = calculateSunPosition(
+                latitudeDeg = latitudeDeg,
+                longitudeDeg = 0.0,
+                useLongitudeCorrection = false,
+                dayOfYear = dayOfYear,
+                hourOfDayDecimal = hour
+            )
+            if (!sun.isDaylight || sun.elevationDeg <= 0.5) continue
+
+            val elDeg = sun.elevationDeg
+            val sinEl = sin(Math.toRadians(elDeg))
+            val dni = calculateClearSkyDirectNormalIrradiance(elDeg)
+            val ghi = dni * sinEl
+            val dhi = 0.10 * ghi
+
+            val thetaZRad = Math.toRadians(sun.zenithDeg)
+            val gammaDiffRad = Math.toRadians(sun.azimuthDeg - panelAzimuthGammaDeg)
+            val cosTheta = (cos(thetaZRad) * cos(betaRad) + sin(thetaZRad) * sin(betaRad) * cos(gammaDiffRad))
+                .coerceIn(0.0, 1.0)
+            val aoiDeg = Math.toDegrees(acos(cosTheta))
+
+            val poaTotal = dni * cosTheta + dhi * skyViewFactor
+            val cellTemp = estimateCellTempC(poaTotal, ambientTempC)
+            val metrics = calculateElectricalMetrics(
+                poaIrradiance = poaTotal,
+                panel = panel,
+                cellTempC = cellTemp,
+                aoiDeg = aoiDeg
+            )
+            totalKwh += (metrics.livePowerW * dtHours * systemDerate) / 1000.0
+        }
+
+        return max(0.0, totalKwh)
+    }
+
+    /**
+     * Kasten-Young air mass + Meinel clear-sky Direct Normal Irradiance (W/m²).
+     */
+    fun calculateClearSkyDirectNormalIrradiance(elevationDeg: Double): Double {
+        if (elevationDeg <= 0.5) return 0.0
+        val sinEl = sin(Math.toRadians(elevationDeg))
+        val airMass = 1.0 / (sinEl + 0.50572 * (elevationDeg + 6.07995).pow(-1.6364))
+        return 1367.0 * 0.7.pow(airMass.pow(0.678))
     }
 
     private fun getCurrentHourOfDayDecimal(): Double {

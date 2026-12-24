@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -21,11 +23,12 @@ data class SensorReadings(
     val maxSensorRange: Float = 40000f,
     val isNearSaturation: Boolean = false,
     val tiltDegrees: Float = 0f,      // 0° = flat horizontal, 90° = vertical
-    val azimuthDegrees: Float = 0f,   // 0° = North, 90° = East, 180° = South, 270° = West
+    val azimuthDegrees: Float = 0f,   // Direction screen (+Z) faces: 0° = N, 90° = E, 180° = S, 270° = W
     val rollDegrees: Float = 0f,
     val hasLightSensor: Boolean = true,
     val hasOrientationSensor: Boolean = true,
-    val isDspSmoothingEnabled: Boolean = true
+    val isDspSmoothingEnabled: Boolean = true,
+    val compassAccuracy: Int = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
 )
 
 class SolarSensorManager(context: Context) : SensorEventListener {
@@ -137,8 +140,15 @@ class SolarSensorManager(context: Context) : SensorEventListener {
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
                 SensorManager.getOrientation(rotationMatrix, orientationAngles)
 
-                // Azimuth in degrees [0, 360)
-                var rawAzimuth = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+                // Direction the screen (+Z normal) faces in world horizontal plane (East = R[2], North = R[5]).
+                // Falls back to top-edge azimuth when the phone is nearly flat (< ~1.7° tilt).
+                val eastZ = rotationMatrix[2].toDouble()
+                val northZ = rotationMatrix[5].toDouble()
+                var rawAzimuth = if (hypot(eastZ, northZ) > 0.03) {
+                    Math.toDegrees(atan2(eastZ, northZ)).toFloat()
+                } else {
+                    Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+                }
                 if (rawAzimuth < 0f) {
                     rawAzimuth += 360f
                 }
@@ -177,6 +187,8 @@ class SolarSensorManager(context: Context) : SensorEventListener {
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-        // No-op
+        if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR || sensor?.type == Sensor.TYPE_MAGNETIC_FIELD) {
+            _readings.value = _readings.value.copy(compassAccuracy = accuracy)
+        }
     }
 }

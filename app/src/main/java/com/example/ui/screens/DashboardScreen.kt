@@ -37,6 +37,7 @@ import com.example.MainViewModel
 import com.example.SolarUiState
 import com.example.ui.theme.*
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -603,11 +604,11 @@ private fun PvElectricalMetricsGrid(uiState: SolarUiState) {
                 modifier = Modifier.weight(1f)
             )
 
-            // Projected Daily Yield (kWh)
+            // Clear-Sky Daily Yield Estimate (kWh)
             ElectricalCard(
-                title = "Projected Yield",
+                title = "Clear-Sky Daily",
                 value = String.format(Locale.US, "%.2f", metrics.projectedDailyKwh),
-                unit = "Daily kWh",
+                unit = "kWh (Est.)",
                 subtext = String.format(Locale.US, "Session: %.1f Wh", uiState.accumulatedWattHours),
                 icon = Icons.Default.EnergySavingsLeaf,
                 accentColor = SolarSuccessAmber,
@@ -758,14 +759,24 @@ private fun AlignmentQuickCard(
                     }
                 }
                 Text(
-                    text = String.format(
-                        Locale.US,
-                        "Tilt: %.0f° (Opt: %.0f°) • Azimuth: %.0f° (Sun: %.0f°)",
-                        uiState.currentTiltDeg,
-                        uiState.optimalTiltDeg,
-                        uiState.currentAzimuthDeg,
-                        uiState.optimalAzimuthDeg
-                    ),
+                    text = if (uiState.isLocationAcquired) {
+                        String.format(
+                            Locale.US,
+                            "Tilt: %.0f° (Opt: %.0f°) • Azimuth: %.0f° (Sun: %.0f°)",
+                            uiState.currentTiltDeg,
+                            uiState.optimalTiltDeg,
+                            uiState.currentAzimuthDeg,
+                            uiState.optimalAzimuthDeg
+                        )
+                    } else {
+                        String.format(
+                            Locale.US,
+                            "Tilt: %.0f° (Opt: %.0f°) • Default Lat: %.0f°N (No GPS)",
+                            uiState.currentTiltDeg,
+                            uiState.optimalTiltDeg,
+                            abs(uiState.latitudeDeg)
+                        )
+                    },
                     fontSize = 11.sp,
                     color = SolarCharcoal
                 )

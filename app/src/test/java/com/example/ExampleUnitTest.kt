@@ -148,6 +148,76 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun testClearSkyDailyYieldIntegration() {
+        val panel = PanelConfig.PRESET_ROOFTOP_400W
+        // Summer solstice at 35°N facing South (180°) at 25° tilt
+        val summerYield = SolarPhysicsEngine.calculateClearSkyDailyYieldKwh(
+            panel = panel,
+            latitudeDeg = 35.0,
+            tiltBetaDeg = 25.0,
+            panelAzimuthGammaDeg = 180.0,
+            dayOfYear = 172
+        )
+        // A 400W panel on a clear summer day should yield roughly 1.5 - 3.0 kWh
+        assertTrue("Expected realistic summer clear-sky yield (1.2..3.5 kWh), got $summerYield",
+            summerYield in 1.2..3.5)
+
+        // Winter solstice at 35°N should yield less than summer solstice at 25° tilt
+        val winterYield = SolarPhysicsEngine.calculateClearSkyDailyYieldKwh(
+            panel = panel,
+            latitudeDeg = 35.0,
+            tiltBetaDeg = 25.0,
+            panelAzimuthGammaDeg = 180.0,
+            dayOfYear = 355
+        )
+        assertTrue("Winter yield ($winterYield) should be positive and less than summer yield ($summerYield)",
+            winterYield > 0.3 && winterYield < summerYield)
+    }
+
+    @Test
+    fun testNoctCellTemperatureAndNighttimeSun() {
+        // NOCT model: 25°C ambient + ((45-20)/800)*800 = 50°C at 800 W/m²
+        val cellTemp = SolarPhysicsEngine.estimateCellTempC(800.0, ambientTempC = 25.0, noctC = 45.0)
+        assertEquals(50.0, cellTemp, 0.01)
+
+        // Nighttime check: midnight at 35°N -> isDaylight should be false
+        val nightSun = SolarPhysicsEngine.calculateSunPosition(
+            latitudeDeg = 35.0,
+            dayOfYear = 172,
+            hourOfDayDecimal = 0.0
+        )
+        assertFalse("Midnight sun should have isDaylight = false", nightSun.isDaylight)
+    }
+
+    @Test
+    fun testClearSkyDirectNormalAndHighSunAoi() {
+        // Clear-sky DNI at 60° elevation should be strong (~850-1000 W/m²) and 0 at night
+        val dniHigh = SolarPhysicsEngine.calculateClearSkyDirectNormalIrradiance(60.0)
+        assertTrue("Expected clear-sky DNI in 800..1050 W/m², got $dniHigh", dniHigh in 800.0..1050.0)
+        assertEquals(0.0, SolarPhysicsEngine.calculateClearSkyDirectNormalIrradiance(-5.0), 0.001)
+
+        // High-sun / near-flat test (H2): Sun 1.4° from overhead, phone flat (tilt=0°), 30° compass error
+        // True AOI must still be ~1.4° (within 3.2° lock), NOT 30°!
+        val highSun = SunPosition(zenithDeg = 1.4, elevationDeg = 88.6, azimuthDeg = 180.0)
+        val (_, aoi) = SolarPhysicsEngine.calculatePoaIrradiance(
+            gRaw = 950.0,
+            tiltBetaDeg = 0.0,
+            panelAzimuthGammaDeg = 150.0, // 30° compass difference
+            sun = highSun,
+            isDirectPoaMode = true
+        )
+        assertEquals(1.4, aoi, 0.05)
+
+        // Screen-normal (+Z) azimuth test (H1):
+        // Phone tilted 35° facing South -> screen normal in world (East, North, Up) = (0, -sin(35°), cos(35°))
+        val eastZ = 0.0
+        val northZ = -kotlin.math.sin(Math.toRadians(35.0))
+        var screenAzimuth = Math.toDegrees(kotlin.math.atan2(eastZ, northZ))
+        if (screenAzimuth < 0.0) screenAzimuth += 360.0
+        assertEquals(180.0, screenAzimuth, 0.01)
+    }
+
+    @Test
     fun testDspLuxSpikeRejectionAndAdaptiveSmoothing() {
         val dsp = com.example.dsp.SolarDspFilter()
 

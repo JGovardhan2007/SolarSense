@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -54,7 +55,7 @@ class MainActivity : ComponentActivity() {
             SolarSenseTheme {
                 val viewModel: MainViewModel = viewModel()
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                var currentScreen by remember { mutableStateOf(SolarScreen.DASHBOARD) }
+                var currentScreen by rememberSaveable { mutableStateOf(SolarScreen.DASHBOARD) }
 
                 // Automatic Location Permission Request on App Launch
                 val locationPermissionLauncher = rememberLauncherForActivityResult(

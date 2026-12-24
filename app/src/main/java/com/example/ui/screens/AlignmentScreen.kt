@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.MainViewModel
@@ -82,11 +84,46 @@ fun AlignmentScreen(
             }
         }
 
+        // Low Compass Accuracy Warning
+        if (uiState.hasHardwareOrientationSensor && uiState.isCompassLowAccuracy) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, SolarWarningOrange.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    .testTag("compass_accuracy_warning"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WarningAmber,
+                        contentDescription = "Low Compass Accuracy",
+                        tint = SolarWarningOrange,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Compass accuracy is low. Move your phone in a figure-8 motion away from metal or magnets to calibrate.",
+                        fontSize = 12.sp,
+                        color = SolarOnyx
+                    )
+                }
+            }
+        }
+
         // Live Maximum Current Capture Indicator Card
         CurrentMaximizerCard(uiState = uiState)
 
-        // Automatic Location Status (Coordinates are locked automatically via GPS)
-        AutoLocationStatusCard(uiState = uiState)
+        // Automatic Location Status (Coordinates are locked automatically via GPS or manual latitude)
+        AutoLocationStatusCard(
+            uiState = uiState,
+            onSetLatitude = { viewModel.setLatitude(it) }
+        )
 
         // Interactive Crosshair Bubble Level Card (Guides to Sun for Maximum Current)
         BubbleLevelCard(uiState = uiState)
@@ -129,17 +166,25 @@ private fun AlignmentHeader(uiState: SolarUiState) {
         Box(
             modifier = Modifier
                 .background(
-                    if (uiState.isOptimalAlignment) SolarAmber else SolarSlate,
+                    when {
+                        !uiState.sunPosition.isDaylight -> SolarSlate
+                        uiState.isOptimalAlignment -> SolarAmber
+                        else -> SolarSlate
+                    },
                     RoundedCornerShape(12.dp)
                 )
                 .border(1.dp, SolarCardBorder, RoundedCornerShape(12.dp))
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
             Text(
-                text = if (uiState.isOptimalAlignment) "MAX CURRENT LOCK" else "ADJUSTING",
+                text = when {
+                    !uiState.sunPosition.isDaylight -> "SUNSET / NIGHT"
+                    uiState.isOptimalAlignment -> "MAX CURRENT LOCK"
+                    else -> "ADJUSTING"
+                },
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black,
-                color = if (uiState.isOptimalAlignment) SolarWhite else SolarCharcoal,
+                color = if (uiState.sunPosition.isDaylight && uiState.isOptimalAlignment) SolarWhite else SolarCharcoal,
                 letterSpacing = 0.5.sp
             )
         }
@@ -218,7 +263,7 @@ private fun CurrentMaximizerCard(uiState: SolarUiState) {
                     color = SolarCharcoal
                 )
                 Text(
-                    text = String.format(Locale.US, "Peak Possible: %.2f A", uiState.maxPossibleCurrentA),
+                    text = String.format(Locale.US, "Clear-Sky Peak: %.2f A", uiState.maxPossibleCurrentA),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Black,
                     color = SolarAmber
@@ -415,14 +460,14 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isAligned) {
-                        "MAX CURRENT LOCKED (AOI ≈ 0°, 100% CAPTURE)"
-                    } else {
-                        String.format(Locale.US, "ERROR: %.1f° FROM MAX CURRENT BEAM", uiState.alignmentErrorDeg)
+                    text = when {
+                        !uiState.sunPosition.isDaylight -> "SUN BELOW HORIZON — NO SOLAR BEAM"
+                        isAligned -> String.format(Locale.US, "MAX CURRENT LOCKED (AOI = %.1f°, 100%% CAPTURE)", uiState.alignmentErrorDeg)
+                        else -> String.format(Locale.US, "AOI ERROR: %.1f° FROM SOLAR BEAM", uiState.alignmentErrorDeg)
                     },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (isAligned) SolarOnyx else SolarCharcoal,
+                    color = if (isAligned && uiState.sunPosition.isDaylight) SolarOnyx else SolarCharcoal,
                     letterSpacing = 0.5.sp
                 )
             }
@@ -432,6 +477,7 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
 
 @Composable
 private fun AlignmentGuidanceCard(uiState: SolarUiState) {
+    val isDaylight = uiState.sunPosition.isDaylight
     var deltaAzimuth = uiState.optimalAzimuthDeg - uiState.currentAzimuthDeg
     while (deltaAzimuth > 180f) deltaAzimuth -= 360f
     while (deltaAzimuth < -180f) deltaAzimuth += 360f
@@ -439,12 +485,14 @@ private fun AlignmentGuidanceCard(uiState: SolarUiState) {
     val deltaTilt = uiState.optimalTiltDeg - uiState.currentTiltDeg
 
     val tiltDirection = when {
+        !isDaylight -> "Sun below horizon (nighttime)"
         abs(deltaTilt) <= 2.5f -> "Tilt: Exact (100% Beam) ✓"
         deltaTilt > 0 -> String.format(Locale.US, "Tilt UP by %.0f°", deltaTilt)
         else -> String.format(Locale.US, "Tilt DOWN by %.0f°", abs(deltaTilt))
     }
 
     val azimuthDirection = when {
+        !isDaylight -> "Wait for sunrise to align"
         abs(deltaAzimuth) <= 2.5f -> "Heading: Facing Sun ✓"
         deltaAzimuth > 0 -> String.format(Locale.US, "Turn RIGHT by %.0f°", deltaAzimuth)
         else -> String.format(Locale.US, "Turn LEFT by %.0f°", abs(deltaAzimuth))
@@ -674,7 +722,13 @@ private fun CoordinatesComparisonGrid(uiState: SolarUiState) {
 }
 
 @Composable
-private fun AutoLocationStatusCard(uiState: SolarUiState) {
+private fun AutoLocationStatusCard(
+    uiState: SolarUiState,
+    onSetLatitude: (Double) -> Unit
+) {
+    var manualLatInput by remember(uiState.latitudeDeg) {
+        mutableStateOf(String.format(Locale.US, "%.2f", uiState.latitudeDeg))
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -770,6 +824,42 @@ private fun AutoLocationStatusCard(uiState: SolarUiState) {
                     color = SolarCharcoal,
                     lineHeight = 14.sp
                 )
+
+                if (!uiState.isLocationAcquired) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = manualLatInput,
+                            onValueChange = { input ->
+                                if (input.all { it.isDigit() || it == '.' || it == '-' } && input.length <= 7) {
+                                    manualLatInput = input
+                                }
+                            },
+                            label = { Text("Manual Lat (°)", fontSize = 10.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        Button(
+                            onClick = {
+                                manualLatInput.toDoubleOrNull()?.let { onSetLatitude(it) }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SolarAmber,
+                                contentColor = SolarOnyx
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(44.dp)
+                        ) {
+                            Text("Apply", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
     }

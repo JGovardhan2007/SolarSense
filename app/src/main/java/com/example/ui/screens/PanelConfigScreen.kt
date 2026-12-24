@@ -104,6 +104,16 @@ fun PanelConfigScreen(
             }
         )
 
+        // 3b. Reference Meter Calibration (gain = reference / app reading)
+        ReferenceMeterCalibrationCard(
+            currentAppWm2 = uiState.poaIrradiance,
+            calibrationGain = uiState.calibrationGain,
+            lastReferenceWm2 = uiState.lastReferenceWm2,
+            lastErrorPercent = uiState.lastCalibrationErrorPercent,
+            onCalibrate = { refWm2 -> viewModel.calibrateWithReference(refWm2) },
+            onResetGain = { viewModel.setCalibrationGain(1.0f) }
+        )
+
         // 4. DSP Smoothing Filter (Clean Single-Row Toggle with ? inline info)
         DspSmoothingCard(
             isEnabled = uiState.isDspSmoothingEnabled,
@@ -688,6 +698,162 @@ private fun ScreenProtectorRow(
                     .border(1.dp, SolarCardBorder, RoundedCornerShape(6.dp))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun ReferenceMeterCalibrationCard(
+    currentAppWm2: Double,
+    calibrationGain: Float,
+    lastReferenceWm2: Double?,
+    lastErrorPercent: Double?,
+    onCalibrate: (Double) -> Boolean,
+    onResetGain: () -> Unit
+) {
+    var refInput by remember { mutableStateOf("") }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SolarCardBorder, RoundedCornerShape(20.dp))
+            .testTag("reference_meter_calibration_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = SolarWhite)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "REFERENCE METER CALIBRATION",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black,
+                    color = SolarCharcoal,
+                    letterSpacing = 0.5.sp
+                )
+                Text(
+                    text = String.format(Locale.US, "App: %.1f W/m²", currentAppWm2),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SolarOnyx,
+                    modifier = Modifier
+                        .background(SolarSlate, RoundedCornerShape(6.dp))
+                        .border(1.dp, SolarCardBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+
+            Text(
+                text = "Enter a reference pyranometer/solar meter reading (W/m²) under steady light to compute and save gain = reference ÷ app.",
+                fontSize = 11.sp,
+                color = SolarCharcoal,
+                lineHeight = 15.sp
+            )
+
+            OutlinedTextField(
+                value = refInput,
+                onValueChange = { input ->
+                    if (input.all { it.isDigit() || it == '.' } && input.count { it == '.' } <= 1) {
+                        refInput = input
+                    }
+                },
+                placeholder = { Text("e.g. 850", fontSize = 13.sp) },
+                trailingIcon = {
+                    Text(
+                        text = "W/m²",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SolarAmber,
+                        modifier = Modifier.padding(end = 12.dp)
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done
+                ),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reference_meter_input"),
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        val refVal = refInput.toDoubleOrNull()
+                        if (refVal == null || refVal <= 0.0) {
+                            statusMessage = "Enter a valid positive reference reading in W/m²."
+                        } else if (onCalibrate(refVal)) {
+                            focusManager.clearFocus()
+                            statusMessage = "Calibrated & saved against ${refVal.toInt()} W/m²."
+                        } else {
+                            statusMessage = "Sensor reading too low (< 1 W/m²). Point at light first."
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SolarAmber,
+                        contentColor = SolarOnyx
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .testTag("calibrate_save_button")
+                ) {
+                    Text("Calibrate & Save", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onResetGain()
+                        statusMessage = "Calibration gain reset to 1.00x."
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SolarCardBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SolarCharcoal),
+                    modifier = Modifier.height(42.dp)
+                ) {
+                    Text("Reset 1.00x", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (lastReferenceWm2 != null && lastErrorPercent != null) {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Saved Gain: %.2fx • Last Ref: %.0f W/m² (Pre-cal error: %.1f%%)",
+                        calibrationGain,
+                        lastReferenceWm2,
+                        lastErrorPercent
+                    ),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SolarSuccessAmber
+                )
+            }
+
+            statusMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = SolarOnyx
+                )
+            }
         }
     }
 }

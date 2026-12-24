@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.GeomagneticField
+import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -28,6 +30,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.*
 
 data class SolarUiState(
@@ -37,10 +42,15 @@ data class SolarUiState(
     val isNearSaturation: Boolean = false,
     val isDiffuserMode: Boolean = false,
     val diffuserMultiplier: Float = 5.2f,
-    val calibrationGain: Float = 1.0f, // 0.80x to 1.20x
+    val calibrationGain: Float = 1.0f, // 0.20x to 5.00x (preset or reference-meter calibrated)
+    val lastReferenceWm2: Double? = null,
+    val lastCalibrationErrorPercent: Double? = null,
     val hasHardwareLightSensor: Boolean = true,
     val hasHardwareOrientationSensor: Boolean = true,
     val isDspSmoothingEnabled: Boolean = true,
+    val compassAccuracy: Int = SensorManager.SENSOR_STATUS_ACCURACY_HIGH,
+    val isCompassLowAccuracy: Boolean = false,
+    val cellTempC: Double = 25.0,
 
     // Active PV Panel
     val selectedPanel: PanelConfig = PanelConfig.PRESET_RESIDENTIAL_400W,
@@ -95,9 +105,13 @@ data class SolarUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val prefs = application.getSharedPreferences("solarsense_prefs", Context.MODE_PRIVATE)
     private val sensorManager = SolarSensorManager(application)
     private val locationManager = application.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
     private var locationListener: LocationListener? = null
+
+    private var cachedYieldKey: String? = null
+    private var cachedClearSkyYieldKwh: Double = 0.0
 
     private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val vibratorManager = application.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -117,9 +131,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     private var previousWasAligned = false
     private var lastCalculationTimeMs = System.currentTimeMillis()
+    private var currentStatsDate = currentDateString()
     private var energyAccumulationJob: Job? = null
 
     init {
+        loadPersistedState()
+
         // Collect real hardware sensor readings exclusively (no simulator)
         viewModelScope.launch {
             sensorManager.readings.collect { readings ->
@@ -132,12 +149,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Detect real hardware sensor capabilities
         val initialReadings = sensorManager.readings.value
         _uiState.update {
-            it.copy(
-                hasHardwareLightSensor = initialReadings.hasLightSensor,
-                hasHardwareOrientationSensor = initialReadings.hasOrientationSensor,
-                maxSensorRange = initialReadings.maxSensorRange
+            recalculateMetrics(
+                state = it.copy(
+                    hasHardwareLightSensor = initialReadings.hasLightSensor,
+                    hasHardwareOrientationSensor = initialReadings.hasOrientationSensor,
+                    maxSensorRange = initialReadings.maxSensorRange
+                ),
+                rawLux = it.rawSensorLux,
+                tilt = it.currentTiltDeg,
+                azimuth = it.currentAzimuthDeg
             )
         }
+    }
+
+    private fun currentDateString(): String {
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    }
+
+    private fun loadPersistedState() {
+        val savedGain = prefs.getFloat("calibration_gain", 1.0f).coerceIn(0.20f, 5.00f)
+        val savedDiffuser = prefs.getBoolean("is_diffuser_mode", false)
+        val savedDiffuserMult = prefs.getFloat("diffuser_multiplier", 5.2f).coerceIn(1.0f, 20.0f)
+        val savedDsp = prefs.getBoolean("is_dsp_enabled", true)
+        val savedPanelId = prefs.getString("selected_panel_id", PanelConfig.PRESET_RESIDENTIAL_400W.id)
+        val savedCustomWatts = prefs.getFloat("custom_watts", 350f).toDouble()
+        val savedCustomPanel = PanelConfig.createFromWatts(savedCustomWatts)
+        val savedPanel = if (savedPanelId == "custom") {
+            savedCustomPanel
+        } else {
+            PanelConfig.ALL_PRESETS.firstOrNull { it.id == savedPanelId } ?: PanelConfig.PRESET_RESIDENTIAL_400W
+        }
+
+        val savedDate = prefs.getString("stats_date", currentStatsDate) ?: currentStatsDate
+        val isSameDay = savedDate == currentStatsDate
+        val savedWh = if (isSameDay) prefs.getFloat("accumulated_wh", 0f).toDouble() else 0.0
+        val savedPeak = if (isSameDay) prefs.getFloat("peak_irradiance", 0f).toDouble() else 0.0
+        val savedPeakTilt = if (isSameDay) prefs.getFloat("peak_tilt", 0f) else 0f
+        val savedPeakAzimuth = if (isSameDay) prefs.getFloat("peak_azimuth", 0f) else 0f
+        if (!isSameDay) {
+            prefs.edit()
+                .putString("stats_date", currentStatsDate)
+                .putFloat("accumulated_wh", 0f)
+                .putFloat("peak_irradiance", 0f)
+                .putFloat("peak_tilt", 0f)
+                .putFloat("peak_azimuth", 0f)
+                .apply()
+        }
+
+        val hasRef = prefs.contains("last_ref_wm2")
+        val savedRef = if (hasRef) prefs.getFloat("last_ref_wm2", 0f).toDouble() else null
+        val savedErr = if (prefs.contains("last_cal_error_pct")) prefs.getFloat("last_cal_error_pct", 0f).toDouble() else null
+
+        sensorManager.setDspSmoothingEnabled(savedDsp)
+        _uiState.update {
+            it.copy(
+                calibrationGain = savedGain,
+                isDiffuserMode = savedDiffuser,
+                diffuserMultiplier = savedDiffuserMult,
+                isDspSmoothingEnabled = savedDsp,
+                customPanel = savedCustomPanel,
+                selectedPanel = savedPanel,
+                accumulatedWattHours = savedWh,
+                peakIrradianceObserved = savedPeak,
+                measuredPeakTiltDeg = savedPeakTilt,
+                measuredPeakAzimuthDeg = savedPeakAzimuth,
+                lastReferenceWm2 = savedRef,
+                lastCalibrationErrorPercent = savedErr
+            )
+        }
+    }
+
+    private fun persistSettings(state: SolarUiState) {
+        prefs.edit()
+            .putFloat("calibration_gain", state.calibrationGain)
+            .putBoolean("is_diffuser_mode", state.isDiffuserMode)
+            .putFloat("diffuser_multiplier", state.diffuserMultiplier)
+            .putBoolean("is_dsp_enabled", state.isDspSmoothingEnabled)
+            .putString("selected_panel_id", state.selectedPanel.id)
+            .putFloat("custom_watts", state.customPanel.ratedWatts.toFloat())
+            .apply()
+    }
+
+    private fun persistDailyStats(state: SolarUiState) {
+        prefs.edit()
+            .putString("stats_date", currentStatsDate)
+            .putFloat("accumulated_wh", state.accumulatedWattHours.toFloat())
+            .putFloat("peak_irradiance", state.peakIrradianceObserved.toFloat())
+            .putFloat("peak_tilt", state.measuredPeakTiltDeg)
+            .putFloat("peak_azimuth", state.measuredPeakAzimuthDeg)
+            .apply()
     }
 
     fun startSensors() {
@@ -150,6 +250,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sensorManager.stopListening()
         stopLocationUpdates()
         stopEnergyAccumulation()
+        persistDailyStats(_uiState.value)
     }
 
     override fun onCleared() {
@@ -175,7 +276,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleRealSensorReadings(readings: SensorReadings) {
+        val isLowCompass = readings.compassAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW
         _uiState.update { current ->
+            val trueAzimuth = applyMagneticDeclination(
+                magneticAzimuthDeg = readings.azimuthDegrees,
+                latitudeDeg = current.latitudeDeg,
+                longitudeDeg = current.longitudeDeg
+            )
             recalculateMetrics(
                 state = current.copy(
                     rawSensorLux = readings.rawLux,
@@ -185,12 +292,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hasHardwareOrientationSensor = readings.hasOrientationSensor,
                     isDspSmoothingEnabled = readings.isDspSmoothingEnabled,
                     currentTiltDeg = readings.tiltDegrees,
-                    currentAzimuthDeg = readings.azimuthDegrees
+                    currentAzimuthDeg = trueAzimuth,
+                    compassAccuracy = readings.compassAccuracy,
+                    isCompassLowAccuracy = isLowCompass
                 ),
                 rawLux = readings.rawLux,
                 tilt = readings.tiltDegrees,
-                azimuth = readings.azimuthDegrees
+                azimuth = trueAzimuth
             )
+        }
+    }
+
+    private fun applyMagneticDeclination(
+        magneticAzimuthDeg: Float,
+        latitudeDeg: Double,
+        longitudeDeg: Double
+    ): Float {
+        return try {
+            val field = GeomagneticField(
+                latitudeDeg.toFloat(),
+                longitudeDeg.toFloat(),
+                0f,
+                System.currentTimeMillis()
+            )
+            ((magneticAzimuthDeg + field.declination) % 360f + 360f) % 360f
+        } catch (_: Exception) {
+            magneticAzimuthDeg
         }
     }
 
@@ -223,33 +350,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isDirectPoaMode = true
         )
 
-        // 5. Optimal Sun Alignment & Current Maximization calculations
-        val optTilt = sun.zenithDeg.toFloat()
+        // 5. Optimal Sun Alignment & Angle of Incidence (AOI)
+        val optTilt = if (sun.isDaylight) sun.zenithDeg.toFloat().coerceIn(0f, 90f) else 0f
         val optAzimuth = sun.azimuthDeg.toFloat()
 
-        // Angle of Incidence (AOI) cos(theta) determining current capture
         val thetaZRad = Math.toRadians(sun.zenithDeg)
         val betaRad = Math.toRadians(tilt.toDouble())
         val gammaDiffRad = Math.toRadians(sun.azimuthDeg - azimuth.toDouble())
         val cosTheta = cos(thetaZRad) * cos(betaRad) + sin(thetaZRad) * sin(betaRad) * cos(gammaDiffRad)
-        val currentCaptureRatio = max(0.0, min(1.0, cosTheta))
-        val aoiAngleDeg = Math.toDegrees(Math.acos(currentCaptureRatio))
+        val currentCaptureRatio = if (sun.isDaylight) max(0.0, min(1.0, cosTheta)) else 0.0
+        val aoiAngleDeg = if (sun.isDaylight) Math.toDegrees(Math.acos(currentCaptureRatio)) else 90.0
 
-        // 6. Electrical Single-Diode Approximations with real AOI
-        val electrical = SolarPhysicsEngine.calculateElectricalMetrics(
+        // 6. Dynamic Cell Temperature (NOCT) & Empirical PV Electrical Output
+        val cellTempC = SolarPhysicsEngine.estimateCellTempC(poaIrradiance)
+        val baseElectrical = SolarPhysicsEngine.calculateElectricalMetrics(
             poaIrradiance = poaIrradiance,
             panel = state.selectedPanel,
-            cellTempC = 35.0,
+            cellTempC = cellTempC,
             aoiDeg = aoiAngleDeg
         )
 
-        val maxPossibleCurrentA = state.selectedPanel.imp * (gRaw / 1000.0)
-        val orientationCurrentA = maxPossibleCurrentA * currentCaptureRatio
+        // Integrated Clear-Sky Daily Yield (cached by panel + location + orientation)
+        val yieldKey = "${state.selectedPanel.id}_${state.selectedPanel.ratedWatts.toInt()}_" +
+            "${(state.latitudeDeg * 10).toInt()}_${tilt.toInt()}_${azimuth.toInt()}_$currentStatsDate"
+        val clearSkyDailyKwh = if (yieldKey == cachedYieldKey) {
+            cachedClearSkyYieldKwh
+        } else {
+            val computed = SolarPhysicsEngine.calculateClearSkyDailyYieldKwh(
+                panel = state.selectedPanel,
+                latitudeDeg = state.latitudeDeg,
+                tiltBetaDeg = tilt.toDouble(),
+                panelAzimuthGammaDeg = azimuth.toDouble()
+            )
+            cachedYieldKey = yieldKey
+            cachedClearSkyYieldKwh = computed
+            computed
+        }
+        val electrical = baseElectrical.copy(projectedDailyKwh = clearSkyDailyKwh)
 
-        val tiltDiff = abs(tilt - optTilt)
-        val azimuthDiff = min(abs(azimuth - optAzimuth), 360f - abs(azimuth - optAzimuth))
-        val totalAlignmentError = sqrt((tiltDiff * tiltDiff) + (azimuthDiff * azimuthDiff))
-        val isAligned = alignmentTrigger.update(totalAlignmentError)
+        // Live current on tilted plane matches Dashboard 1:1 (no double cosine)
+        val orientationCurrentA = electrical.impA
+        // True Clear-Sky Peak Current at current sun elevation if aligned perpendicular to the sun beam
+        val clearSkyDni = if (sun.isDaylight) {
+            SolarPhysicsEngine.calculateClearSkyDirectNormalIrradiance(sun.elevationDeg)
+        } else {
+            0.0
+        }
+        val clearSkyPeakNormal = if (clearSkyDni > 0.0) {
+            clearSkyDni + 0.10 * clearSkyDni * sin(Math.toRadians(sun.elevationDeg)) *
+                ((1.0 + cos(Math.toRadians(optTilt.toDouble()))) / 2.0)
+        } else {
+            0.0
+        }
+        val maxPossibleCurrentA = state.selectedPanel.imp * (clearSkyPeakNormal / 1000.0)
+
+        // Alignment lock driven directly by 3D Angle of Incidence (AOI) during daylight
+        val totalAlignmentError = if (sun.isDaylight) aoiAngleDeg.toFloat() else 90f
+        val isAligned = if (sun.isDaylight) {
+            alignmentTrigger.update(totalAlignmentError)
+        } else {
+            alignmentTrigger.reset()
+            false
+        }
 
         if (isAligned && !previousWasAligned) {
             triggerHapticClick()
@@ -267,6 +429,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             gRaw = gRaw,
             poaIrradiance = poaIrradiance,
             aoiDeg = aoiAngleDeg,
+            cellTempC = cellTempC,
             peakIrradianceObserved = newPeak,
             measuredPeakTiltDeg = peakTilt,
             measuredPeakAzimuthDeg = peakAzimuth,
@@ -287,12 +450,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val deltaSeconds = (now - lastCalculationTimeMs) / 1000.0
         lastCalculationTimeMs = now
 
+        val today = currentDateString()
+        if (today != currentStatsDate) {
+            currentStatsDate = today
+            cachedYieldKey = null
+            _uiState.update { current ->
+                val reset = current.copy(
+                    accumulatedWattHours = 0.0,
+                    peakIrradianceObserved = current.poaIrradiance,
+                    measuredPeakTiltDeg = current.currentTiltDeg,
+                    measuredPeakAzimuthDeg = current.currentAzimuthDeg
+                )
+                persistDailyStats(reset)
+                reset
+            }
+            return
+        }
+
         _uiState.update { current ->
             val powerW = current.electricalMetrics.livePowerW
             val addedWattHours = (powerW * deltaSeconds) / 3600.0
-            current.copy(
+            val updated = current.copy(
                 accumulatedWattHours = current.accumulatedWattHours + addedWattHours
             )
+            persistDailyStats(updated)
+            updated
         }
     }
 
@@ -311,12 +493,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { current ->
             val nextDiffuser = !current.isDiffuserMode
             val stateWithToggle = current.copy(isDiffuserMode = nextDiffuser)
-            recalculateMetrics(
+            val updated = recalculateMetrics(
                 state = stateWithToggle,
                 rawLux = stateWithToggle.rawSensorLux,
                 tilt = stateWithToggle.currentTiltDeg,
                 azimuth = stateWithToggle.currentAzimuthDeg
             )
+            persistSettings(updated)
+            updated
         }
     }
 
@@ -324,21 +508,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { current ->
             if (current.isDiffuserMode == enabled) return@update current
             val stateWithToggle = current.copy(isDiffuserMode = enabled)
-            recalculateMetrics(
+            val updated = recalculateMetrics(
                 state = stateWithToggle,
                 rawLux = stateWithToggle.rawSensorLux,
                 tilt = stateWithToggle.currentTiltDeg,
                 azimuth = stateWithToggle.currentAzimuthDeg
             )
+            persistSettings(updated)
+            updated
         }
     }
 
     fun setCalibrationGain(gain: Float) {
-        val clamped = gain.coerceIn(0.80f, 1.20f)
+        val clamped = gain.coerceIn(0.20f, 5.00f)
         _uiState.update { current ->
             val state = current.copy(calibrationGain = clamped)
-            recalculateMetrics(state, state.rawSensorLux, state.currentTiltDeg, state.currentAzimuthDeg)
+            val updated = recalculateMetrics(state, state.rawSensorLux, state.currentTiltDeg, state.currentAzimuthDeg)
+            persistSettings(updated)
+            updated
         }
+    }
+
+    /**
+     * Calibrates the app against a reference pyranometer / solar meter reading (W/m²).
+     * Computes gain = referenceWm2 / uncalibratedAppWm2, saves it, and records the pre-calibration error %.
+     * Returns true if calibration succeeded, false if current sensor reading is too low to calibrate.
+     */
+    fun calibrateWithReference(referenceWm2: Double): Boolean {
+        if (referenceWm2 <= 0.0) return false
+        val current = _uiState.value
+        val diffuserFactor = if (current.isDiffuserMode) current.diffuserMultiplier else 1.0f
+        val uncalibratedWm2 = SolarPhysicsEngine.luxToRawIrradiance(
+            (current.rawSensorLux * diffuserFactor).toDouble()
+        )
+        if (uncalibratedWm2 < 1.0) return false
+
+        val preCalibrationErrorPct = abs(current.poaIrradiance - referenceWm2) / referenceWm2 * 100.0
+        val computedGain = (referenceWm2 / uncalibratedWm2).toFloat().coerceIn(0.20f, 5.00f)
+
+        prefs.edit()
+            .putFloat("last_ref_wm2", referenceWm2.toFloat())
+            .putFloat("last_cal_error_pct", preCalibrationErrorPct.toFloat())
+            .apply()
+
+        _uiState.update { state ->
+            val withGain = state.copy(
+                calibrationGain = computedGain,
+                lastReferenceWm2 = referenceWm2,
+                lastCalibrationErrorPercent = preCalibrationErrorPct
+            )
+            val updated = recalculateMetrics(
+                withGain,
+                withGain.rawSensorLux,
+                withGain.currentTiltDeg,
+                withGain.currentAzimuthDeg
+            )
+            persistSettings(updated)
+            updated
+        }
+        return true
     }
 
     fun setDspSmoothingEnabled(enabled: Boolean) {
@@ -352,14 +580,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentTiltDeg = latest.tiltDegrees,
                 currentAzimuthDeg = latest.azimuthDegrees
             )
-            recalculateMetrics(state, latest.rawLux, latest.tiltDegrees, latest.azimuthDegrees)
+            val updated = recalculateMetrics(state, latest.rawLux, latest.tiltDegrees, latest.azimuthDegrees)
+            persistSettings(updated)
+            updated
         }
     }
 
     fun selectPanelPreset(panel: PanelConfig) {
         _uiState.update { current ->
             val state = current.copy(selectedPanel = panel)
-            recalculateMetrics(state, state.rawSensorLux, state.currentTiltDeg, state.currentAzimuthDeg)
+            val updated = recalculateMetrics(state, state.rawSensorLux, state.currentTiltDeg, state.currentAzimuthDeg)
+            persistSettings(updated)
+            updated
         }
     }
 
@@ -370,7 +602,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 customPanel = panel,
                 selectedPanel = panel
             )
-            recalculateMetrics(state, state.rawSensorLux, state.currentTiltDeg, state.currentAzimuthDeg)
+            val updated = recalculateMetrics(state, state.rawSensorLux, state.currentTiltDeg, state.currentAzimuthDeg)
+            persistSettings(updated)
+            updated
         }
     }
 
@@ -484,13 +718,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetDailyStats() {
+        currentStatsDate = currentDateString()
         _uiState.update { current ->
-            current.copy(
+            val reset = current.copy(
                 accumulatedWattHours = 0.0,
                 peakIrradianceObserved = current.poaIrradiance,
                 measuredPeakTiltDeg = current.currentTiltDeg,
                 measuredPeakAzimuthDeg = current.currentAzimuthDeg
             )
+            persistDailyStats(reset)
+            reset
         }
     }
 }
