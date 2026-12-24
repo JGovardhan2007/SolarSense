@@ -604,12 +604,28 @@ private fun PvElectricalMetricsGrid(uiState: SolarUiState) {
                 modifier = Modifier.weight(1f)
             )
 
-            // Clear-Sky Daily Yield Estimate (kWh)
+            // Live-Scaled Daily Yield Estimate (kWh)
+            val yieldEst = uiState.dailyYieldEstimate
+            val yieldSubtext = if (yieldEst.isLiveScaled) {
+                String.format(
+                    Locale.US,
+                    "Clear: %.2f • %.0f%% sky%s",
+                    yieldEst.clearSkyKwh,
+                    yieldEst.cloudFactor * 100.0,
+                    if (uiState.isPanelPositionLocked) " 🔒" else ""
+                )
+            } else {
+                String.format(
+                    Locale.US,
+                    "Clear baseline%s",
+                    if (uiState.isPanelPositionLocked) " • Locked" else " (night)"
+                )
+            }
             ElectricalCard(
-                title = "Clear-Sky Daily",
-                value = String.format(Locale.US, "%.2f", metrics.projectedDailyKwh),
-                unit = "kWh (Est.)",
-                subtext = String.format(Locale.US, "Session: %.1f Wh", uiState.accumulatedWattHours),
+                title = "Est. Daily Yield",
+                value = String.format(Locale.US, "%.2f", yieldEst.estimatedKwh),
+                unit = if (yieldEst.isLiveScaled) "kWh (Est.)" else "kWh (Clear)",
+                subtext = yieldSubtext,
                 icon = Icons.Default.EnergySavingsLeaf,
                 accentColor = SolarSuccessAmber,
                 modifier = Modifier.weight(1f)
@@ -758,9 +774,10 @@ private fun AlignmentQuickCard(
                         )
                     }
                 }
+                val latDir = if (uiState.latitudeDeg >= 0) "N" else "S"
                 Text(
-                    text = if (uiState.isLocationAcquired) {
-                        String.format(
+                    text = when {
+                        uiState.isLocationAcquired -> String.format(
                             Locale.US,
                             "Tilt: %.0f° (Opt: %.0f°) • Azimuth: %.0f° (Sun: %.0f°)",
                             uiState.currentTiltDeg,
@@ -768,13 +785,21 @@ private fun AlignmentQuickCard(
                             uiState.currentAzimuthDeg,
                             uiState.optimalAzimuthDeg
                         )
-                    } else {
-                        String.format(
+                        uiState.isManualLatitude -> String.format(
                             Locale.US,
-                            "Tilt: %.0f° (Opt: %.0f°) • Default Lat: %.0f°N (No GPS)",
+                            "Tilt: %.0f° (Opt: %.0f°) • Manual Lat: %.1f° %s",
                             uiState.currentTiltDeg,
                             uiState.optimalTiltDeg,
-                            abs(uiState.latitudeDeg)
+                            abs(uiState.latitudeDeg),
+                            latDir
+                        )
+                        else -> String.format(
+                            Locale.US,
+                            "Tilt: %.0f° (Opt: %.0f°) • Default Lat: %.0f° %s (No GPS)",
+                            uiState.currentTiltDeg,
+                            uiState.optimalTiltDeg,
+                            abs(uiState.latitudeDeg),
+                            latDir
                         )
                     },
                     fontSize = 11.sp,
@@ -822,7 +847,20 @@ private fun PanelSummaryBar(uiState: SolarUiState) {
                     color = SolarOnyx
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = String.format(Locale.US, "Session: %.1f Wh", uiState.accumulatedWattHours),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SolarCharcoal,
+                    modifier = Modifier
+                        .background(SolarWhite, RoundedCornerShape(6.dp))
+                        .border(1.dp, SolarCardBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
                 Text(
                     text = String.format(Locale.US, "Eff: %.1f%%", uiState.electricalMetrics.efficiencyPercent),
                     fontSize = 11.sp,

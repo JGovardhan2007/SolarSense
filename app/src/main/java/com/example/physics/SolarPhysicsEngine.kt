@@ -11,6 +11,7 @@ data class PanelConfig(
     val vmp: Double,
     val imp: Double,
     val tempCoeffPercent: Double = -0.35, // -0.35% / °C
+    val noctC: Double = 45.0,
     val areaM2: Double = 1.8,
     val scenario: String = "Solar System",
     val powerCapabilities: String = "Supplies clean solar power."
@@ -76,36 +77,6 @@ data class PanelConfig(
             PRESET_BALCONY_300W,
             PRESET_CAMPING_100W
         )
-
-        fun createFromWatts(watts: Double): PanelConfig {
-            val clampedWatts = watts.coerceIn(10.0, 3000.0)
-            val vmp = when {
-                clampedWatts <= 50.0 -> 12.0
-                clampedWatts <= 180.0 -> 18.0
-                else -> 34.0
-            }
-            val imp = clampedWatts / vmp
-            val area = clampedWatts / 200.0
-            val capabilities = when {
-                clampedWatts < 50.0 -> "Directly charges phones, USB battery banks, camera batteries, and camping lights."
-                clampedWatts < 150.0 -> "Runs 12V camping coolers, charges laptops, drone batteries, and portable power banks."
-                clampedWatts < 350.0 -> "Runs home office workstations, TV, fans, or charges an electric bike/scooter battery."
-                else -> "Powers home refrigerators, desktop computers, household electronics, or feeds into home grid."
-            }
-
-            return PanelConfig(
-                id = "custom",
-                name = "${clampedWatts.toInt()}W Custom Panel",
-                scenario = "Custom Setup",
-                description = "User configured ${clampedWatts.toInt()}W module",
-                ratedWatts = clampedWatts,
-                vmp = vmp,
-                imp = imp,
-                tempCoeffPercent = -0.35,
-                areaM2 = area,
-                powerCapabilities = capabilities
-            )
-        }
     }
 }
 
@@ -121,9 +92,15 @@ data class ElectricalMetrics(
     val livePowerW: Double,    // W
     val impA: Double,          // Operating Current (A)
     val vmpV: Double,          // Operating Voltage (V)
-    val projectedDailyKwh: Double,
     val aoiDeg: Double,
     val efficiencyPercent: Double
+)
+
+data class DailyYieldEstimate(
+    val estimatedKwh: Double,
+    val clearSkyKwh: Double,
+    val cloudFactor: Double,
+    val isLiveScaled: Boolean
 )
 
 object SolarPhysicsEngine {
@@ -253,7 +230,6 @@ object SolarPhysicsEngine {
                 livePowerW = 0.0,
                 impA = 0.0,
                 vmpV = 0.0,
-                projectedDailyKwh = 0.0,
                 aoiDeg = aoiDeg,
                 efficiencyPercent = 0.0
             )
@@ -278,19 +254,39 @@ object SolarPhysicsEngine {
             min(25.0, (powerW / inputSolarPower) * 100.0)
         } else 0.0
 
-        val psh = 4.8
-        val systemDerate = 0.86
-        val dailyKwh = (panel.ratedWatts * psh * effectiveSunRatio * systemDerate) / 1000.0
-
         return ElectricalMetrics(
             poaIrradiance = poaIrradiance,
             livePowerW = powerW,
             impA = imp,
             vmpV = vmp,
-            projectedDailyKwh = max(0.0, dailyKwh),
             aoiDeg = aoiDeg,
             efficiencyPercent = efficiency
         )
+    }
+
+    /**
+     * Computes clear-sky Plane-of-Array (POA) irradiance (W/m²) on a surface with given tilt/azimuth
+     * using Kasten-Young air mass, Meinel clear-sky DNI, and isotropic sky diffuse irradiance.
+     */
+    fun calculateClearSkyPoaIrradiance(
+        sun: SunPosition,
+        tiltBetaDeg: Double,
+        panelAzimuthGammaDeg: Double
+    ): Double {
+        if (!sun.isDaylight || sun.elevationDeg <= 0.5) return 0.0
+        val betaRad = Math.toRadians(tiltBetaDeg.coerceIn(0.0, 90.0))
+        val skyViewFactor = (1.0 + cos(betaRad)) / 2.0
+        val elDeg = sun.elevationDeg
+        val sinEl = sin(Math.toRadians(elDeg))
+        val dni = calculateClearSkyDirectNormalIrradiance(elDeg)
+        val ghi = dni * sinEl
+        val dhi = 0.10 * ghi
+
+        val thetaZRad = Math.toRadians(sun.zenithDeg)
+        val gammaDiffRad = Math.toRadians(sun.azimuthDeg - panelAzimuthGammaDeg)
+        val cosTheta = (cos(thetaZRad) * cos(betaRad) + sin(thetaZRad) * sin(betaRad) * cos(gammaDiffRad))
+            .coerceIn(0.0, 1.0)
+        return dni * cosTheta + dhi * skyViewFactor
     }
 
     /**
@@ -311,7 +307,6 @@ object SolarPhysicsEngine {
         val dtHours = 0.25 // 15-minute integration steps
         val steps = 96
         val betaRad = Math.toRadians(tiltBetaDeg.coerceIn(0.0, 90.0))
-        val skyViewFactor = (1.0 + cos(betaRad)) / 2.0
         var totalKwh = 0.0
 
         for (i in 0 until steps) {
@@ -325,20 +320,14 @@ object SolarPhysicsEngine {
             )
             if (!sun.isDaylight || sun.elevationDeg <= 0.5) continue
 
-            val elDeg = sun.elevationDeg
-            val sinEl = sin(Math.toRadians(elDeg))
-            val dni = calculateClearSkyDirectNormalIrradiance(elDeg)
-            val ghi = dni * sinEl
-            val dhi = 0.10 * ghi
-
             val thetaZRad = Math.toRadians(sun.zenithDeg)
             val gammaDiffRad = Math.toRadians(sun.azimuthDeg - panelAzimuthGammaDeg)
             val cosTheta = (cos(thetaZRad) * cos(betaRad) + sin(thetaZRad) * sin(betaRad) * cos(gammaDiffRad))
                 .coerceIn(0.0, 1.0)
             val aoiDeg = Math.toDegrees(acos(cosTheta))
 
-            val poaTotal = dni * cosTheta + dhi * skyViewFactor
-            val cellTemp = estimateCellTempC(poaTotal, ambientTempC)
+            val poaTotal = calculateClearSkyPoaIrradiance(sun, tiltBetaDeg, panelAzimuthGammaDeg)
+            val cellTemp = estimateCellTempC(poaTotal, ambientTempC, noctC = panel.noctC)
             val metrics = calculateElectricalMetrics(
                 poaIrradiance = poaTotal,
                 panel = panel,
@@ -349,6 +338,37 @@ object SolarPhysicsEngine {
         }
 
         return max(0.0, totalKwh)
+    }
+
+    /**
+     * Scales the integrated clear-sky daily yield for the panel's tilt/azimuth by the
+     * live sky transmission ratio: measuredPoaWm2 / clearSkyPoaNowOnSensorPlane.
+     * Falls back to the clear-sky baseline at night or when the sun is too low (< 50 W/m²).
+     */
+    fun calculateScaledDailyYieldKwh(
+        clearSkyPanelDailyKwh: Double,
+        measuredPoaWm2: Double,
+        currentSun: SunPosition,
+        sensorTiltDeg: Double,
+        sensorAzimuthDeg: Double
+    ): DailyYieldEstimate {
+        val clearSkyNow = calculateClearSkyPoaIrradiance(currentSun, sensorTiltDeg, sensorAzimuthDeg)
+        return if (currentSun.isDaylight && clearSkyNow > 50.0) {
+            val cloudFactor = (measuredPoaWm2 / clearSkyNow).coerceIn(0.0, 1.20)
+            DailyYieldEstimate(
+                estimatedKwh = max(0.0, clearSkyPanelDailyKwh * cloudFactor),
+                clearSkyKwh = max(0.0, clearSkyPanelDailyKwh),
+                cloudFactor = cloudFactor,
+                isLiveScaled = true
+            )
+        } else {
+            DailyYieldEstimate(
+                estimatedKwh = max(0.0, clearSkyPanelDailyKwh),
+                clearSkyKwh = max(0.0, clearSkyPanelDailyKwh),
+                cloudFactor = 1.0,
+                isLiveScaled = false
+            )
+        }
     }
 
     /**

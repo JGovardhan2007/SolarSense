@@ -27,7 +27,6 @@ data class SensorReadings(
     val rollDegrees: Float = 0f,
     val hasLightSensor: Boolean = true,
     val hasOrientationSensor: Boolean = true,
-    val isDspSmoothingEnabled: Boolean = true,
     val compassAccuracy: Int = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
 )
 
@@ -39,20 +38,11 @@ class SolarSensorManager(context: Context) : SensorEventListener {
 
     private val dspFilter = SolarDspFilter()
 
-    @Volatile
-    private var dspEnabled: Boolean = true
-
-    private var lastRawLux: Float = 0f
-    private var lastRawTilt: Float = 0f
-    private var lastRawAzimuth: Float = 0f
-    private var lastRawRoll: Float = 0f
-
     private val _readings = MutableStateFlow(
         SensorReadings(
             hasLightSensor = lightSensor != null,
             hasOrientationSensor = rotationSensor != null,
-            maxSensorRange = lightSensor?.maximumRange ?: 50000f,
-            isDspSmoothingEnabled = true
+            maxSensorRange = lightSensor?.maximumRange ?: 50000f
         )
     )
     val readings: StateFlow<SensorReadings> = _readings.asStateFlow()
@@ -62,37 +52,26 @@ class SolarSensorManager(context: Context) : SensorEventListener {
     private var isListening = false
     private var lastOrientationEmitTime = 0L
 
-    @Synchronized
-    fun setDspSmoothingEnabled(enabled: Boolean) {
-        if (dspEnabled == enabled) return
-        dspEnabled = enabled
-        dspFilter.reset()
-
-        val current = _readings.value
-        if (enabled) {
-            val smoothedLux = dspFilter.filterLux(lastRawLux)
-            val smoothedTilt = dspFilter.filterTilt(lastRawTilt)
-            val smoothedAzimuth = dspFilter.filterAzimuth(lastRawAzimuth)
-            val smoothedRoll = dspFilter.filterRoll(lastRawRoll)
-            val maxRange = current.maxSensorRange
-            _readings.value = current.copy(
-                rawLux = smoothedLux,
-                tiltDegrees = smoothedTilt,
-                azimuthDegrees = smoothedAzimuth,
-                rollDegrees = smoothedRoll,
-                isNearSaturation = smoothedLux >= (maxRange * 0.92f),
-                isDspSmoothingEnabled = true
-            )
-        } else {
-            val maxRange = current.maxSensorRange
-            _readings.value = current.copy(
-                rawLux = lastRawLux,
-                tiltDegrees = lastRawTilt,
-                azimuthDegrees = lastRawAzimuth,
-                rollDegrees = lastRawRoll,
-                isNearSaturation = lastRawLux >= (maxRange * 0.92f),
-                isDspSmoothingEnabled = false
-            )
+    companion object {
+        /**
+         * Returns the compass azimuth [0, 360) that the phone screen (+Z normal) faces
+         * in the world horizontal plane (East = R[2], North = R[5]).
+         * Falls back to top-edge orientation azimuth when the device is nearly flat (< ~1.7° tilt).
+         */
+        fun computeScreenNormalAzimuthDeg(
+            eastZ: Double,
+            northZ: Double,
+            fallbackAzimuthRad: Double
+        ): Float {
+            var rawAzimuth = if (hypot(eastZ, northZ) > 0.03) {
+                Math.toDegrees(atan2(eastZ, northZ)).toFloat()
+            } else {
+                Math.toDegrees(fallbackAzimuthRad).toFloat()
+            }
+            if (rawAzimuth < 0f) {
+                rawAzimuth += 360f
+            }
+            return rawAzimuth
         }
     }
 
@@ -121,9 +100,7 @@ class SolarSensorManager(context: Context) : SensorEventListener {
         when (event.sensor.type) {
             Sensor.TYPE_LIGHT -> {
                 val unfilteredLux = event.values[0].coerceAtLeast(0f)
-                lastRawLux = unfilteredLux
-
-                val outputLux = if (dspEnabled) dspFilter.filterLux(unfilteredLux) else unfilteredLux
+                val outputLux = dspFilter.filterLux(unfilteredLux)
                 val maxRange = lightSensor?.maximumRange ?: 40000f
                 val nearSaturation = unfilteredLux >= (maxRange * 0.92f) || outputLux >= (maxRange * 0.92f)
 
@@ -131,8 +108,7 @@ class SolarSensorManager(context: Context) : SensorEventListener {
                     rawLux = outputLux,
                     unfilteredLux = unfilteredLux,
                     maxSensorRange = maxRange,
-                    isNearSaturation = nearSaturation,
-                    isDspSmoothingEnabled = dspEnabled
+                    isNearSaturation = nearSaturation
                 )
             }
             Sensor.TYPE_ROTATION_VECTOR -> {
@@ -140,47 +116,36 @@ class SolarSensorManager(context: Context) : SensorEventListener {
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
                 SensorManager.getOrientation(rotationMatrix, orientationAngles)
 
-                // Direction the screen (+Z normal) faces in world horizontal plane (East = R[2], North = R[5]).
-                // Falls back to top-edge azimuth when the phone is nearly flat (< ~1.7° tilt).
-                val eastZ = rotationMatrix[2].toDouble()
-                val northZ = rotationMatrix[5].toDouble()
-                var rawAzimuth = if (hypot(eastZ, northZ) > 0.03) {
-                    Math.toDegrees(atan2(eastZ, northZ)).toFloat()
-                } else {
-                    Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
-                }
-                if (rawAzimuth < 0f) {
-                    rawAzimuth += 360f
-                }
+                val rawAzimuth = computeScreenNormalAzimuthDeg(
+                    eastZ = rotationMatrix[2].toDouble(),
+                    northZ = rotationMatrix[5].toDouble(),
+                    fallbackAzimuthRad = orientationAngles[0].toDouble()
+                )
 
                 // Tilt angle from flat ground (0° = flat screen facing up, 90° = vertical)
                 val cosZ = min(1.0, max(-1.0, rotationMatrix[8].toDouble()))
                 val rawTilt = Math.toDegrees(acos(cosZ)).toFloat()
-
                 val rawRoll = Math.toDegrees(orientationAngles[2].toDouble()).toFloat()
-
-                lastRawTilt = rawTilt
-                lastRawAzimuth = rawAzimuth
-                lastRawRoll = rawRoll
 
                 // Throttle StateFlow updates to ~20 Hz (50 ms) unless orientation change is significant (> 1°)
                 val current = _readings.value
+                val azimuthDiff = abs(rawAzimuth - current.azimuthDegrees)
+                val shortestAzimuthDiff = min(azimuthDiff, 360f - azimuthDiff)
                 val isSignificantChange = abs(rawTilt - current.tiltDegrees) > 1.0f ||
-                        abs(rawAzimuth - current.azimuthDegrees) > 1.0f
+                        shortestAzimuthDiff > 1.0f
                 if (now - lastOrientationEmitTime < 50L && !isSignificantChange) {
                     return
                 }
                 lastOrientationEmitTime = now
 
-                val outputTilt = if (dspEnabled) dspFilter.filterTilt(rawTilt) else rawTilt
-                val outputAzimuth = if (dspEnabled) dspFilter.filterAzimuth(rawAzimuth) else rawAzimuth
-                val outputRoll = if (dspEnabled) dspFilter.filterRoll(rawRoll) else rawRoll
+                val outputTilt = dspFilter.filterTilt(rawTilt)
+                val outputAzimuth = dspFilter.filterAzimuth(rawAzimuth)
+                val outputRoll = dspFilter.filterRoll(rawRoll)
 
                 _readings.value = _readings.value.copy(
                     tiltDegrees = outputTilt,
                     azimuthDegrees = outputAzimuth,
-                    rollDegrees = outputRoll,
-                    isDspSmoothingEnabled = dspEnabled
+                    rollDegrees = outputRoll
                 )
             }
         }
