@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,12 +49,12 @@ fun AlignmentScreen(
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header
+        // Header (no redundant subtitle)
         AlignmentHeader(uiState = uiState)
 
-        // Missing Orientation Sensor Warning (if tested on desktop or device without rotation vector)
+        // Missing Orientation Sensor Warning
         if (!uiState.hasHardwareOrientationSensor) {
             Card(
                 modifier = Modifier
@@ -72,11 +73,11 @@ fun AlignmentScreen(
                         imageVector = Icons.Default.Info,
                         contentDescription = null,
                         tint = SolarAmber,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Rotation Vector sensor not detected. Run on a physical phone to use live hardware orientation leveling.",
+                        text = "Rotation Vector sensor not detected. Run on a physical phone.",
                         fontSize = 12.sp,
                         color = SolarCharcoal
                     )
@@ -104,11 +105,11 @@ fun AlignmentScreen(
                         imageVector = Icons.Default.WarningAmber,
                         contentDescription = "Low Compass Accuracy",
                         tint = SolarWarningOrange,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Compass accuracy is low. Move your phone in a figure-8 motion away from metal or magnets to calibrate.",
+                        text = "Compass accuracy is low. Move your phone in a figure-8 away from metal or magnets.",
                         fontSize = 12.sp,
                         color = SolarOnyx
                     )
@@ -116,8 +117,11 @@ fun AlignmentScreen(
             }
         }
 
-        // Live Maximum Current Capture Indicator Card
-        CurrentMaximizerCard(uiState = uiState)
+        // Interactive Crosshair Bubble Level Card
+        BubbleLevelCard(uiState = uiState)
+
+        // Real-Time Tilt & Turn Guidance (hidden once locked)
+        AlignmentGuidanceCard(uiState = uiState)
 
         // Lock Panel Position Card (anchors Daily Yield to mounted panel angle)
         PanelPositionLockCard(
@@ -126,20 +130,11 @@ fun AlignmentScreen(
             onUnlock = { viewModel.unlockPanelPosition() }
         )
 
-        // Automatic Location Status (GPS or Manual Latitude)
-        AutoLocationStatusCard(
+        // One-line Location Status (manual latitude shown only without GPS)
+        CompactLocationCard(
             uiState = uiState,
             onSetLatitude = { viewModel.setLatitude(it) }
         )
-
-        // Interactive Crosshair Bubble Level Card (Guides to Sun for Maximum Current)
-        BubbleLevelCard(uiState = uiState)
-
-        // Real-Time Directional Guidance (Tilt UP/DOWN, Turn RIGHT/LEFT)
-        AlignmentGuidanceCard(uiState = uiState)
-
-        // Dual Coordinate Telemetry (Device vs Solar Coordinates)
-        CoordinatesComparisonGrid(uiState = uiState)
 
         Spacer(modifier = Modifier.height(12.dp))
     }
@@ -154,21 +149,13 @@ private fun AlignmentHeader(uiState: SolarUiState) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            Text(
-                text = "SOLAR ALIGNMENT",
-                color = SolarOnyx,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 1.sp
-            )
-            Text(
-                text = "Tilt & Orient for Maximum Current Output",
-                color = SolarCharcoal,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
+        Text(
+            text = "SOLAR ALIGNMENT",
+            color = SolarOnyx,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 1.sp
+        )
 
         Box(
             modifier = Modifier
@@ -186,7 +173,7 @@ private fun AlignmentHeader(uiState: SolarUiState) {
             Text(
                 text = when {
                     !uiState.sunPosition.isDaylight -> "SUNSET / NIGHT"
-                    uiState.isOptimalAlignment -> "MAX CURRENT LOCK"
+                    uiState.isOptimalAlignment -> "ALIGNED"
                     else -> "ADJUSTING"
                 },
                 fontSize = 10.sp,
@@ -194,171 +181,6 @@ private fun AlignmentHeader(uiState: SolarUiState) {
                 color = if (uiState.sunPosition.isDaylight && uiState.isOptimalAlignment) SolarWhite else SolarCharcoal,
                 letterSpacing = 0.5.sp
             )
-        }
-    }
-}
-
-@Composable
-private fun CurrentMaximizerCard(uiState: SolarUiState) {
-    val capturePercent = (uiState.currentCaptureRatio * 100.0).coerceIn(0.0, 100.0)
-    val isMaximized = uiState.sunPosition.isDaylight && (uiState.isOptimalAlignment || capturePercent >= 99.0)
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, if (isMaximized) SolarAmber else SolarCardBorder, RoundedCornerShape(18.dp)),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = if (isMaximized) SolarWarmCream else SolarSlate)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        tint = if (isMaximized) SolarAmber else SolarCharcoal,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "MAXIMUM CURRENT CAPTURE",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        color = SolarOnyx,
-                        letterSpacing = 0.5.sp
-                    )
-                }
-
-                Text(
-                    text = String.format(Locale.US, "%.1f%% of Peak", capturePercent),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Black,
-                    color = if (isMaximized) SolarSuccessAmber else SolarOnyx
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            LinearProgressIndicator(
-                progress = { (capturePercent / 100.0).toFloat() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = if (isMaximized) SolarAmber else SolarGold,
-                trackColor = SolarWhite
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = String.format(Locale.US, "Live Current: %.2f A", uiState.orientationCurrentA),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SolarCharcoal
-                )
-                Text(
-                    text = String.format(Locale.US, "Clear-Sky Peak: %.2f A", uiState.maxPossibleCurrentA),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    color = SolarAmber
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PanelPositionLockCard(
-    uiState: SolarUiState,
-    onLock: () -> Unit,
-    onUnlock: () -> Unit
-) {
-    val locked = uiState.isPanelPositionLocked
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, if (locked) SolarAmber else SolarCardBorder, RoundedCornerShape(16.dp))
-            .testTag("panel_position_lock_card"),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = if (locked) SolarWarmCream else SolarWhite)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .background(if (locked) SolarAmber else SolarSlate, CircleShape)
-                    .border(1.dp, SolarCardBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
-                    contentDescription = null,
-                    tint = if (locked) SolarWhite else SolarCharcoal,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (locked) "PANEL POSITION LOCKED" else "DAILY YIELD ORIENTATION",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    color = SolarOnyx,
-                    letterSpacing = 0.5.sp
-                )
-                Text(
-                    text = if (locked) {
-                        String.format(
-                            Locale.US,
-                            "Using Tilt %.0f° • Azimuth %.0f° for Daily Yield",
-                            uiState.lockedPanelTiltDeg,
-                            uiState.lockedPanelAzimuthDeg
-                        )
-                    } else {
-                        "Hold phone flat on panel and lock so daily yield stays steady."
-                    },
-                    fontSize = 11.sp,
-                    color = SolarCharcoal,
-                    lineHeight = 14.sp
-                )
-            }
-            Button(
-                onClick = { if (locked) onUnlock() else onLock() },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (locked) SolarWhite else SolarAmber,
-                    contentColor = SolarOnyx
-                ),
-                border = if (locked) androidx.compose.foundation.BorderStroke(1.dp, SolarCardBorder) else null,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("lock_panel_position_button")
-            ) {
-                Text(
-                    text = if (locked) "Unlock" else "Lock",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
         }
     }
 }
@@ -399,7 +221,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                 .padding(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Interactive 2D Bubble Canvas
             Box(
                 modifier = Modifier
                     .size(260.dp)
@@ -410,14 +231,12 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val outerRadius = (size.minDimension / 2f) - 16.dp.toPx()
 
-                    // Background circular base
                     drawCircle(
                         color = Color(0xFFF9FAFB),
                         radius = outerRadius,
                         center = center
                     )
 
-                    // Target zone ring (Optimal Orientation where Current = 100% Maximum)
                     drawCircle(
                         color = animatedTargetColor.copy(alpha = if (isAligned) 0.35f else 0.5f),
                         radius = 28.dp.toPx(),
@@ -430,7 +249,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                         style = Stroke(width = 2.dp.toPx())
                     )
 
-                    // Concentric Calibration Rings
                     drawCircle(
                         color = Color(0xFFE5E7EB),
                         radius = outerRadius * 0.40f,
@@ -450,7 +268,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                         style = Stroke(width = 2.dp.toPx())
                     )
 
-                    // Crosshairs
                     drawLine(
                         color = Color(0xFFD1D5DB),
                         start = Offset(center.x - outerRadius, center.y),
@@ -465,7 +282,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                     )
 
                     if (isDaylight) {
-                        // Direction to the Sun (where current is maximized):
                         var deltaAzimuth = uiState.optimalAzimuthDeg - uiState.currentAzimuthDeg
                         while (deltaAzimuth > 180f) deltaAzimuth -= 360f
                         while (deltaAzimuth < -180f) deltaAzimuth += 360f
@@ -492,7 +308,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
 
                         val bubbleCenter = Offset(center.x + clampedOffsetX, center.y + clampedOffsetY)
 
-                        // Glow behind bubble when locked
                         if (isAligned) {
                             drawCircle(
                                 color = SolarElectricGlow.copy(alpha = 0.5f),
@@ -501,7 +316,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                             )
                         }
 
-                        // Floating Indicator pointing to Sun
                         drawCircle(
                             color = animatedBubbleColor,
                             radius = 16.dp.toPx(),
@@ -514,7 +328,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                             style = Stroke(width = 2.dp.toPx())
                         )
 
-                        // Inner highlight dot
                         drawCircle(
                             color = SolarWhite.copy(alpha = 0.8f),
                             radius = 5.dp.toPx(),
@@ -523,7 +336,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                     }
                 }
 
-                // Center target dot or night icon
                 if (isDaylight) {
                     Box(
                         modifier = Modifier
@@ -543,7 +355,6 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Tolerance readout & Lock Indicator
             Row(
                 modifier = Modifier
                     .background(if (isAligned) SolarWarmCream else SolarSlate, RoundedCornerShape(12.dp))
@@ -560,13 +371,13 @@ private fun BubbleLevelCard(uiState: SolarUiState) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = when {
-                        !uiState.sunPosition.isDaylight -> "SUN BELOW HORIZON — NO SOLAR BEAM"
-                        isAligned -> String.format(Locale.US, "MAX CURRENT LOCKED (AOI = %.1f°, 100%% CAPTURE)", uiState.alignmentErrorDeg)
-                        else -> String.format(Locale.US, "AOI ERROR: %.1f° FROM SOLAR BEAM", uiState.alignmentErrorDeg)
+                        !isDaylight -> "SUN BELOW HORIZON — NO SOLAR BEAM"
+                        isAligned -> String.format(Locale.US, "ALIGNED (AOI %.1f°)", uiState.alignmentErrorDeg)
+                        else -> String.format(Locale.US, "AOI ERROR: %.1f°", uiState.alignmentErrorDeg)
                     },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (isAligned && uiState.sunPosition.isDaylight) SolarOnyx else SolarCharcoal,
+                    color = if (isAligned) SolarOnyx else SolarCharcoal,
                     letterSpacing = 0.5.sp
                 )
             }
@@ -585,83 +396,45 @@ private fun AlignmentGuidanceCard(uiState: SolarUiState) {
     val deltaTilt = uiState.optimalTiltDeg - uiState.currentTiltDeg
 
     val tiltDirection = when {
-        !isDaylight -> "Sun below horizon (nighttime)"
+        !isDaylight -> "Sun below horizon"
         isLocked -> "Aligned — Hold Steady ✓"
         abs(deltaTilt) <= 2.5f -> "Tilt: Exact ✓"
-        deltaTilt > 0 -> String.format(Locale.US, "Tilt UP by %.0f°", deltaTilt)
-        else -> String.format(Locale.US, "Tilt DOWN by %.0f°", abs(deltaTilt))
+        deltaTilt > 0 -> String.format(Locale.US, "Tilt UP %.0f°", deltaTilt)
+        else -> String.format(Locale.US, "Tilt DOWN %.0f°", abs(deltaTilt))
     }
 
     val azimuthDirection = when {
-        !isDaylight -> "Wait for sunrise to align"
+        !isDaylight -> "Wait for sunrise"
         isLocked -> "Locked on Sun ✓"
-        abs(deltaAzimuth) <= 2.5f -> "Heading: Facing Sun ✓"
-        deltaAzimuth > 0 -> String.format(Locale.US, "Turn RIGHT by %.0f°", deltaAzimuth)
-        else -> String.format(Locale.US, "Turn LEFT by %.0f°", abs(deltaAzimuth))
+        abs(deltaAzimuth) <= 2.5f -> "Facing Sun ✓"
+        deltaAzimuth > 0 -> String.format(Locale.US, "Turn RIGHT %.0f°", deltaAzimuth)
+        else -> String.format(Locale.US, "Turn LEFT %.0f°", abs(deltaAzimuth))
     }
 
     val tiltAccurate = isDaylight && (isLocked || abs(deltaTilt) <= 2.5f)
     val azimuthAccurate = isDaylight && (isLocked || abs(deltaAzimuth) <= 2.5f)
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, SolarCardBorder, RoundedCornerShape(18.dp)),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = SolarSlate)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isLocked) "ALIGNMENT LOCKED" else "CORRECTIVE STEPS FOR MAX CURRENT",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    color = SolarCharcoal,
-                    letterSpacing = 0.5.sp
-                )
+        GuidanceItem(
+            instruction = tiltDirection,
+            current = String.format(Locale.US, "Tilt %.0f°", uiState.currentTiltDeg),
+            target = String.format(Locale.US, "Target %.0f°", uiState.optimalTiltDeg),
+            icon = Icons.Default.ScreenRotation,
+            isAccurate = tiltAccurate,
+            modifier = Modifier.weight(1f)
+        )
 
-                val cosPercent = (uiState.currentCaptureRatio * 100.0)
-                Text(
-                    text = String.format(Locale.US, "Capture: %.1f%%", cosPercent),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isDaylight && cosPercent >= 98.0) SolarSuccessAmber else SolarOnyx
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                GuidanceItem(
-                    instruction = tiltDirection,
-                    current = String.format(Locale.US, "Tilt: %.0f°", uiState.currentTiltDeg),
-                    target = String.format(Locale.US, "Target: %.0f°", uiState.optimalTiltDeg),
-                    icon = Icons.Default.ScreenRotation,
-                    isAccurate = tiltAccurate,
-                    modifier = Modifier.weight(1f)
-                )
-
-                GuidanceItem(
-                    instruction = azimuthDirection,
-                    current = String.format(Locale.US, "Heading: %.0f°", uiState.currentAzimuthDeg),
-                    target = String.format(Locale.US, "Sun: %.0f°", uiState.optimalAzimuthDeg),
-                    icon = Icons.Default.Explore,
-                    isAccurate = azimuthAccurate,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
+        GuidanceItem(
+            instruction = azimuthDirection,
+            current = String.format(Locale.US, "Heading %.0f°", uiState.currentAzimuthDeg),
+            target = String.format(Locale.US, "Sun %.0f°", uiState.optimalAzimuthDeg),
+            icon = Icons.Default.Explore,
+            isAccurate = azimuthAccurate,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -679,7 +452,7 @@ private fun GuidanceItem(
             .border(1.dp, if (isAccurate) SolarAmber else SolarCardBorder, RoundedCornerShape(14.dp)),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isAccurate) SolarWarmCream else SolarWhite
+            containerColor = if (isAccurate) SolarWarmCream else SolarSlate
         )
     ) {
         Column(
@@ -726,256 +499,177 @@ private fun GuidanceItem(
 }
 
 @Composable
-private fun CoordinatesComparisonGrid(uiState: SolarUiState) {
+private fun PanelPositionLockCard(
+    uiState: SolarUiState,
+    onLock: () -> Unit,
+    onUnlock: () -> Unit
+) {
+    val locked = uiState.isPanelPositionLocked
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, SolarCardBorder, RoundedCornerShape(18.dp)),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = SolarWhite)
+            .border(1.dp, if (locked) SolarAmber else SolarCardBorder, RoundedCornerShape(16.dp))
+            .testTag("panel_position_lock_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (locked) SolarWarmCream else SolarWhite)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "REAL-TIME HARDWARE SENSOR & SUN POSITION",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Black,
-                color = SolarCharcoal,
-                letterSpacing = 0.5.sp
+            Icon(
+                imageVector = if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
+                contentDescription = null,
+                tint = if (locked) SolarSuccessAmber else SolarCharcoal,
+                modifier = Modifier.size(20.dp)
             )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+            Text(
+                text = if (locked) {
+                    String.format(
+                        Locale.US,
+                        "Locked: %.0f° tilt, %.0f°",
+                        uiState.lockedPanelTiltDeg,
+                        uiState.lockedPanelAzimuthDeg
+                    )
+                } else {
+                    "Lock panel angle for daily yield"
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = SolarOnyx,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = { if (locked) onUnlock() else onLock() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (locked) SolarWhite else SolarAmber,
+                    contentColor = SolarOnyx
+                ),
+                border = if (locked) BorderStroke(1.dp, SolarCardBorder) else null,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("lock_panel_position_button")
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Phone Physical Tilt",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SolarOnyx
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = String.format(Locale.US, "Tilt from flat: %.1f°", uiState.currentTiltDeg),
-                        fontSize = 11.sp,
-                        color = SolarCharcoal
-                    )
-                    Text(
-                        text = String.format(Locale.US, "Compass azimuth: %.1f°", uiState.currentAzimuthDeg),
-                        fontSize = 11.sp,
-                        color = SolarCharcoal
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .height(50.dp)
-                        .width(1.dp)
-                        .background(Color(0xFFE5E7EB))
+                Text(
+                    text = if (locked) "Unlock" else "Lock Position",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
                 )
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Sun in Sky (Max Current)",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SolarAmber
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = String.format(Locale.US, "Optimal tilt: %.1f°", uiState.optimalTiltDeg),
-                        fontSize = 11.sp,
-                        color = SolarCharcoal
-                    )
-                    Text(
-                        text = String.format(Locale.US, "Sun azimuth: %.1f°", uiState.optimalAzimuthDeg),
-                        fontSize = 11.sp,
-                        color = SolarCharcoal
-                    )
-                }
-            }
-
-            if (uiState.peakIrradianceObserved > 50.0) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SolarWarmCream, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(imageVector = Icons.Default.Stars, contentDescription = null, tint = SolarAmber, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = String.format(Locale.US, "Brightest Spot Detected: %.0f W/m² @ Tilt %.0f°, Azimuth %.0f°", uiState.peakIrradianceObserved, uiState.measuredPeakTiltDeg, uiState.measuredPeakAzimuthDeg),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SolarOnyx
-                    )
-                }
             }
         }
     }
 }
 
 @Composable
-private fun AutoLocationStatusCard(
+private fun CompactLocationCard(
     uiState: SolarUiState,
     onSetLatitude: (Double) -> Unit
 ) {
     var manualLatInput by remember(uiState.latitudeDeg) {
         mutableStateOf(String.format(Locale.US, "%.2f", uiState.latitudeDeg))
     }
+    val latDir = if (uiState.latitudeDeg >= 0) "N" else "S"
+    val lonDir = if (uiState.longitudeDeg >= 0) "E" else "W"
+
+    val oneLineText = when {
+        uiState.isLocationAcquired -> String.format(
+            Locale.US,
+            "GPS: %.2f° %s, %.2f° %s",
+            abs(uiState.latitudeDeg),
+            latDir,
+            abs(uiState.longitudeDeg),
+            lonDir
+        )
+        uiState.isManualLatitude -> String.format(
+            Locale.US,
+            "Manual Lat: %.2f° %s",
+            abs(uiState.latitudeDeg),
+            latDir
+        )
+        else -> String.format(
+            Locale.US,
+            "No GPS • Default: %.1f° %s",
+            abs(uiState.latitudeDeg),
+            latDir
+        )
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(
-                1.dp,
-                if (uiState.isLocationAcquired) SolarAmber.copy(alpha = 0.5f) else SolarCardBorder,
-                RoundedCornerShape(16.dp)
-            )
+            .border(1.dp, SolarCardBorder, RoundedCornerShape(16.dp))
             .testTag("auto_location_card"),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (uiState.isLocationAcquired) SolarWarmCream else SolarWhite
-        )
+        colors = CardDefaults.cardColors(containerColor = SolarSlate)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(if (uiState.isLocationAcquired) SolarAmber else SolarSlate, CircleShape)
-                    .border(1.dp, SolarCardBorder, CircleShape),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = if (uiState.isLocationAcquired) Icons.Default.LocationOn else Icons.Default.GpsNotFixed,
                     contentDescription = null,
-                    tint = if (uiState.isLocationAcquired) SolarWhite else SolarCharcoal,
-                    modifier = Modifier.size(20.dp)
+                    tint = if (uiState.isLocationAcquired || uiState.isManualLatitude) SolarAmber else SolarCharcoal,
+                    modifier = Modifier.size(16.dp)
                 )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "AUTOMATIC LOCATION",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        color = SolarOnyx,
-                        letterSpacing = 0.5.sp
-                    )
-                    Text(
-                        text = when {
-                            uiState.isLocationAcquired -> "GPS LOCKED"
-                            uiState.isManualLatitude -> "MANUAL LAT"
-                            else -> "LOCATING..."
-                        },
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                        color = if (uiState.isLocationAcquired || uiState.isManualLatitude) SolarSuccessAmber else SolarCharcoal,
-                        modifier = Modifier
-                            .background(SolarWhite, RoundedCornerShape(4.dp))
-                            .border(1.dp, SolarCardBorder, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                val latDir = if (uiState.latitudeDeg >= 0) "N" else "S"
-                val lonDir = if (uiState.longitudeDeg >= 0) "E" else "W"
-                val locText = when {
-                    uiState.isLocationAcquired -> String.format(
-                        Locale.US,
-                        "Lat: %.4f° %s • Lon: %.4f° %s",
-                        abs(uiState.latitudeDeg),
-                        latDir,
-                        abs(uiState.longitudeDeg),
-                        lonDir
-                    )
-                    uiState.isManualLatitude -> String.format(
-                        Locale.US,
-                        "Manual Lat: %.2f° %s (Saved)",
-                        abs(uiState.latitudeDeg),
-                        latDir
-                    )
-                    else -> String.format(
-                        Locale.US,
-                        "Acquiring GPS fix (Default Lat: %.1f° %s)",
-                        abs(uiState.latitudeDeg),
-                        latDir
-                    )
-                }
                 Text(
-                    text = locText,
+                    text = oneLineText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = SolarOnyx
                 )
-                Text(
-                    text = "Optimal sun elevation and azimuth are calculated using your GPS or saved manual latitude.",
-                    fontSize = 11.sp,
-                    color = SolarCharcoal,
-                    lineHeight = 14.sp
-                )
+            }
 
-                if (!uiState.isLocationAcquired) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (!uiState.isLocationAcquired) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = manualLatInput,
+                        onValueChange = { input ->
+                            if (input.all { it.isDigit() || it == '.' || it == '-' } && input.length <= 7) {
+                                manualLatInput = input
+                            }
+                        },
+                        label = { Text("Manual Lat (°)", fontSize = 10.sp) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = SolarWhite,
+                            unfocusedContainerColor = SolarWhite
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("manual_latitude_input"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    Button(
+                        onClick = {
+                            manualLatInput.toDoubleOrNull()?.let { onSetLatitude(it) }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SolarAmber,
+                            contentColor = SolarOnyx
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("apply_manual_latitude_button")
                     ) {
-                        OutlinedTextField(
-                            value = manualLatInput,
-                            onValueChange = { input ->
-                                if (input.all { it.isDigit() || it == '.' || it == '-' } && input.length <= 7) {
-                                    manualLatInput = input
-                                }
-                            },
-                            label = { Text("Manual Lat (°)", fontSize = 10.sp) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("manual_latitude_input"),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        Button(
-                            onClick = {
-                                manualLatInput.toDoubleOrNull()?.let { onSetLatitude(it) }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SolarAmber,
-                                contentColor = SolarOnyx
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("apply_manual_latitude_button")
-                        ) {
-                            Text("Apply", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
+                        Text("Apply", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,9 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.MainViewModel
 import com.example.SolarUiState
+import com.example.data.SavedRecording
 import com.example.physics.CalibrationResult
 import com.example.physics.PanelConfig
 import com.example.ui.theme.*
@@ -41,6 +40,7 @@ fun PanelConfigScreen(
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
+    val context = LocalContext.current
 
     Column(
         modifier = modifier
@@ -49,23 +49,33 @@ fun PanelConfigScreen(
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        PanelSetupHeader()
+        // Header (no clutter subtitle)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "PANEL SETUP",
+                color = SolarOnyx,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.sp
+            )
+        }
 
-        // 1. Solar Panel Selection
+        // 1. Solar Panel Selection (400W, 300W, Custom)
         PanelSelectionCard(
             selectedPanel = uiState.selectedPanel,
             customPanel = uiState.customPanel,
-            onSelectPreset = { preset ->
-                viewModel.selectPanelPreset(preset)
-            },
-            onSelectCustom = {
-                viewModel.selectPanelPreset(uiState.customPanel)
-            }
+            onSelectPreset = { preset -> viewModel.selectPanelPreset(preset) },
+            onSelectCustom = { viewModel.selectPanelPreset(uiState.customPanel) }
         )
 
-        // 2. Custom Panel Nameplate Specs (from real module datasheet/label)
+        // 2. Custom Panel Nameplate Specs
         if (uiState.selectedPanel.id == "custom") {
             CustomPanelSpecsCard(
                 customPanel = uiState.customPanel,
@@ -81,86 +91,26 @@ fun PanelConfigScreen(
             )
         }
 
-        // 3. Reference Meter Calibration (separate saved gain for Bare vs Diffuser)
+        // 3. Reference Meter Calibration (current mode's gain only)
         ReferenceMeterCalibrationCard(
             isDiffuserMode = uiState.isDiffuserMode,
             isNearSaturation = uiState.isNearSaturation,
             currentAppWm2 = uiState.poaIrradiance,
             activeGain = uiState.calibrationGain,
-            bareGain = uiState.bareCalibrationGain,
-            diffuserGain = uiState.diffuserCalibrationGain,
             lastReferenceWm2 = uiState.lastReferenceWm2,
             lastErrorPercent = uiState.lastCalibrationErrorPercent,
             onCalibrate = { refWm2 -> viewModel.calibrateWithReference(refWm2) },
             onResetActiveMode = { viewModel.resetActiveCalibration() }
         )
 
-        // Reset Session Button
-        OutlinedButton(
-            onClick = { viewModel.resetDailyStats() },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .border(1.dp, SolarCardBorder, RoundedCornerShape(14.dp))
-                .testTag("reset_session_stats_button"),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = SolarCharcoal)
-        ) {
-            Icon(
-                imageVector = Icons.Default.RestartAlt,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Reset Session Stats (Peak & Wh)",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
+        // 4. Saved Recordings History (list with Share & Delete)
+        SavedRecordingsCard(
+            recordings = uiState.savedRecordings,
+            onShare = { fileName -> viewModel.shareRecording(context, fileName) },
+            onDelete = { fileName -> viewModel.deleteRecording(fileName) }
+        )
 
         Spacer(modifier = Modifier.height(16.dp))
-    }
-}
-
-@Composable
-private fun PanelSetupHeader() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
-            Text(
-                text = "PANEL SETUP",
-                color = SolarOnyx,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 1.sp
-            )
-            Text(
-                text = "Panel Specs & Reference Meter Calibration",
-                color = SolarCharcoal,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .background(SolarSlate, CircleShape)
-                .border(1.dp, SolarCardBorder, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = null,
-                tint = SolarAmber,
-                modifier = Modifier.size(20.dp)
-            )
-        }
     }
 }
 
@@ -171,8 +121,6 @@ private fun PanelSelectionCard(
     onSelectPreset: (PanelConfig) -> Unit,
     onSelectCustom: () -> Unit
 ) {
-    var showPanelInfo by remember { mutableStateOf(false) }
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -186,82 +134,12 @@ private fun PanelSelectionCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "CHOOSE SOLAR PANEL",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        color = SolarCharcoal,
-                        letterSpacing = 0.5.sp
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(if (showPanelInfo) SolarAmber else SolarSlate)
-                            .border(1.dp, SolarCardBorder, CircleShape)
-                            .clickable { showPanelInfo = !showPanelInfo }
-                            .testTag("help_panel_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "?",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
-                            color = if (showPanelInfo) SolarOnyx else SolarCharcoal
-                        )
-                    }
-                }
-            }
-
-            AnimatedVisibility(visible = showPanelInfo) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp)
-                        .border(1.dp, SolarAmber.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                        .testTag("panel_info_box"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = SolarWarmCream)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = SolarAmber,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Your phone measures sunlight intensity (W/m²), while electrical output depends on your panel's rated specs. Pick a preset or enter values directly from your module's back label.",
-                            fontSize = 11.sp,
-                            color = SolarOnyx,
-                            lineHeight = 16.sp
-                        )
-                    }
-                }
-            }
-
-            PanelOptionRow(
-                name = "Industrial Commercial",
-                wattageLabel = "550W",
-                icon = Icons.Default.Factory,
-                isSelected = selectedPanel.id == PanelConfig.PRESET_INDUSTRIAL_550W.id,
-                onClick = { onSelectPreset(PanelConfig.PRESET_INDUSTRIAL_550W) }
+            Text(
+                text = "CHOOSE SOLAR PANEL",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Black,
+                color = SolarCharcoal,
+                letterSpacing = 0.5.sp
             )
 
             PanelOptionRow(
@@ -281,16 +159,8 @@ private fun PanelSelectionCard(
             )
 
             PanelOptionRow(
-                name = "RV & Camping Kit",
-                wattageLabel = "100W",
-                icon = Icons.Default.DirectionsCar,
-                isSelected = selectedPanel.id == PanelConfig.PRESET_CAMPING_100W.id,
-                onClick = { onSelectPreset(PanelConfig.PRESET_CAMPING_100W) }
-            )
-
-            PanelOptionRow(
                 name = "Custom Panel",
-                wattageLabel = "${customPanel.ratedWatts.toInt()}W Label",
+                wattageLabel = "${customPanel.ratedWatts.toInt()}W",
                 icon = Icons.Default.Tune,
                 isSelected = selectedPanel.id == "custom",
                 onClick = onSelectCustom
@@ -325,7 +195,8 @@ private fun PanelOptionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -413,13 +284,6 @@ private fun CustomPanelSpecsCard(
                 letterSpacing = 0.5.sp
             )
 
-            Text(
-                text = "Enter rated nameplate values directly from your solar panel's datasheet or rear label.",
-                fontSize = 11.sp,
-                color = SolarCharcoal,
-                lineHeight = 15.sp
-            )
-
             OutlinedTextField(
                 value = wattsInput,
                 onValueChange = { if (it.all { c -> c.isDigit() || c == '.' } && it.count { c -> c == '.' } <= 1) wattsInput = it },
@@ -497,14 +361,14 @@ private fun CustomPanelSpecsCard(
                     val noct = noctInput.toDoubleOrNull()
                     if (w == null || v == null || i == null || tc == null || noct == null) {
                         isError = true
-                        statusMessage = "Fill in valid numbers for all five nameplate fields."
+                        statusMessage = "Enter valid numbers for all five fields."
                     } else if (onSaveSpecs(w, v, i, tc, noct)) {
                         focusManager.clearFocus()
                         isError = false
                         statusMessage = "Custom panel specs saved."
                     } else {
                         isError = true
-                        statusMessage = "Check ranges: Pmax/Vmp/Imp > 0, Temp Coeff -1.5..0.0, NOCT 20..75°C."
+                        statusMessage = "Check ranges: Pmax/Vmp/Imp > 0, Coeff -1.5..0, NOCT 20..75°C."
                     }
                 },
                 colors = ButtonDefaults.buttonColors(
@@ -538,8 +402,6 @@ private fun ReferenceMeterCalibrationCard(
     isNearSaturation: Boolean,
     currentAppWm2: Double,
     activeGain: Float,
-    bareGain: Float,
-    diffuserGain: Float,
     lastReferenceWm2: Double?,
     lastErrorPercent: Double?,
     onCalibrate: (Double) -> CalibrationResult,
@@ -549,7 +411,7 @@ private fun ReferenceMeterCalibrationCard(
     var statusMessage by remember(isDiffuserMode) { mutableStateOf<String?>(null) }
     var isError by remember(isDiffuserMode) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
-    val modeName = if (isDiffuserMode) "Paper Diffuser (5.2x)" else "Bare Sensor"
+    val modeName = if (isDiffuserMode) "Diffuser" else "Bare Sensor"
 
     Card(
         modifier = Modifier
@@ -571,51 +433,27 @@ private fun ReferenceMeterCalibrationCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "REFERENCE METER CALIBRATION",
+                    text = "METER CALIBRATION",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Black,
                     color = SolarCharcoal,
                     letterSpacing = 0.5.sp
                 )
                 Text(
-                    text = String.format(Locale.US, "App: %.1f W/m²", currentAppWm2),
+                    text = String.format(Locale.US, "$modeName: %.2fx", activeGain),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = SolarOnyx,
+                    color = SolarSuccessAmber,
                     modifier = Modifier
-                        .background(SolarSlate, RoundedCornerShape(6.dp))
-                        .border(1.dp, SolarCardBorder, RoundedCornerShape(6.dp))
+                        .background(SolarWarmCream, RoundedCornerShape(6.dp))
+                        .border(1.dp, SolarAmber.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 2.dp)
-                )
-            }
-
-            // Active mode pill showing separate calibration slots
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SolarWarmCream, RoundedCornerShape(10.dp))
-                    .border(1.dp, SolarAmber.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Editing: $modeName",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    color = SolarOnyx
-                )
-                Text(
-                    text = String.format(Locale.US, "Bare: %.2fx • Diff: %.2fx", bareGain, diffuserGain),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SolarSuccessAmber
                 )
             }
 
             if (isNearSaturation) {
                 Text(
-                    text = "Sensor is saturated right now — calibration is paused until readings drop below clipping.",
+                    text = "Sensor is saturated — calibration paused.",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SolarWarningOrange
@@ -623,10 +461,9 @@ private fun ReferenceMeterCalibrationCard(
             }
 
             Text(
-                text = "Bare sensor and diffuser store separate gains (0.20x–5.00x). Screen protector loss is included automatically when you calibrate against a solar meter.",
-                fontSize = 11.sp,
-                color = SolarCharcoal,
-                lineHeight = 15.sp
+                text = String.format(Locale.US, "Enter your meter reading to calibrate (App: %.0f W/m²)", currentAppWm2),
+                fontSize = 12.sp,
+                color = SolarCharcoal
             )
 
             OutlinedTextField(
@@ -666,7 +503,7 @@ private fun ReferenceMeterCalibrationCard(
                         val refVal = refInput.toDoubleOrNull()
                         if (refVal == null) {
                             isError = true
-                            statusMessage = "Enter a valid positive reference reading in W/m²."
+                            statusMessage = "Enter a valid positive reading in W/m²."
                         } else {
                             when (val result = onCalibrate(refVal)) {
                                 is CalibrationResult.Success -> {
@@ -674,10 +511,9 @@ private fun ReferenceMeterCalibrationCard(
                                     isError = false
                                     statusMessage = String.format(
                                         Locale.US,
-                                        "Saved %.2fx for %s (ref %.0f W/m²).",
+                                        "Saved %.2fx for %s.",
                                         result.gain,
-                                        modeName,
-                                        result.referenceWm2
+                                        modeName
                                     )
                                 }
                                 is CalibrationResult.Error -> {
@@ -704,7 +540,7 @@ private fun ReferenceMeterCalibrationCard(
                     onClick = {
                         onResetActiveMode()
                         isError = false
-                        statusMessage = "$modeName calibration reset to 1.00x."
+                        statusMessage = "$modeName reset to 1.00x."
                     },
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, SolarCardBorder),
@@ -713,7 +549,7 @@ private fun ReferenceMeterCalibrationCard(
                         .height(48.dp)
                         .testTag("reset_calibration_button")
                 ) {
-                    Text("Reset Mode", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Reset", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -721,14 +557,13 @@ private fun ReferenceMeterCalibrationCard(
                 Text(
                     text = String.format(
                         Locale.US,
-                        "Active Gain: %.2fx • Last Ref: %.0f W/m² (Pre-cal error: %.1f%%)",
-                        activeGain,
+                        "Last ref: %.0f W/m² • Pre-cal error: %.1f%%",
                         lastReferenceWm2,
                         lastErrorPercent
                     ),
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SolarSuccessAmber
+                    fontWeight = FontWeight.Medium,
+                    color = SolarCharcoal
                 )
             }
 
@@ -739,6 +574,98 @@ private fun ReferenceMeterCalibrationCard(
                     fontWeight = FontWeight.Medium,
                     color = if (isError) SolarWarningOrange else SolarOnyx
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedRecordingsCard(
+    recordings: List<SavedRecording>,
+    onShare: (String) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SolarCardBorder, RoundedCornerShape(20.dp))
+            .testTag("saved_recordings_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = SolarWhite)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "SAVED RECORDINGS (${recordings.size})",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Black,
+                color = SolarCharcoal,
+                letterSpacing = 0.5.sp
+            )
+
+            if (recordings.isEmpty()) {
+                Text(
+                    text = "No recordings yet. Tap Start Record on the Dashboard.",
+                    fontSize = 12.sp,
+                    color = SolarCharcoal
+                )
+            } else {
+                recordings.forEach { rec ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SolarSlate, RoundedCornerShape(12.dp))
+                            .border(1.dp, SolarCardBorder, RoundedCornerShape(12.dp))
+                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                            .testTag("recording_item_${rec.fileName}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = rec.displayName,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SolarOnyx
+                            )
+                            val errText = rec.avgErrorPercent?.let {
+                                String.format(Locale.US, " • Err %.1f%%", it)
+                            } ?: ""
+                            Text(
+                                text = "${rec.rowCount} rows$errText",
+                                fontSize = 11.sp,
+                                color = SolarCharcoal
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { onShare(rec.fileName) },
+                            modifier = Modifier.testTag("share_recording_${rec.fileName}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share ${rec.displayName} CSV",
+                                tint = SolarOnyx,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { onDelete(rec.fileName) },
+                            modifier = Modifier.testTag("delete_recording_${rec.fileName}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete ${rec.displayName}",
+                                tint = SolarWarningOrange,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

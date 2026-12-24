@@ -18,6 +18,9 @@ import android.os.VibratorManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.RecordingManager
+import com.example.data.SavedRecording
+import com.example.data.SolarRecordingSample
 import com.example.dsp.HysteresisTrigger
 import com.example.physics.CalibrationLogic
 import com.example.physics.CalibrationResult
@@ -77,7 +80,6 @@ data class SolarUiState(
     val gRaw: Double = 0.0,
     val poaIrradiance: Double = 0.0,
     val aoiDeg: Double = 0.0,
-    val peakIrradianceObserved: Double = 0.0,
 
     // Electrical Metrics & Daily Yield Estimate
     val electricalMetrics: ElectricalMetrics = ElectricalMetrics(
@@ -94,7 +96,13 @@ data class SolarUiState(
         cloudFactor = 1.0,
         isLiveScaled = false
     ),
-    val accumulatedWattHours: Double = 0.0,
+
+    // Recording & CSV History
+    val isRecording: Boolean = false,
+    val recordingSampleCount: Int = 0,
+    val recordingElapsedSeconds: Int = 0,
+    val savedRecordings: List<SavedRecording> = emptyList(),
+    val recentlySavedRecording: SavedRecording? = null,
 
     // Locked Panel Position for Stable Daily Yield
     val isPanelPositionLocked: Boolean = false,
@@ -116,9 +124,7 @@ data class SolarUiState(
     val longitudeDeg: Double = 0.0,
     val isLocationAcquired: Boolean = false,
     val isManualLatitude: Boolean = false,
-    val locationProvider: String = "Auto GPS",
-    val measuredPeakTiltDeg: Float = 0f,
-    val measuredPeakAzimuthDeg: Float = 0f
+    val locationProvider: String = "Auto GPS"
 ) {
     val calibrationGain: Float
         get() = if (isDiffuserMode) diffuserCalibrationGain else bareCalibrationGain
@@ -133,6 +139,7 @@ data class SolarUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val recordingManager = RecordingManager(application)
     private val sensorManager = SolarSensorManager(application)
     private val locationManager = application.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
     private var locationListener: LocationListener? = null
@@ -157,12 +164,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeBelow = true
     )
     private var previousWasAligned = false
-    private var lastCalculationTimeMs = System.currentTimeMillis()
     private var currentStatsDate = currentDateString()
-    private var energyAccumulationJob: Job? = null
+    private var midnightCheckJob: Job? = null
+    private var recordingJob: Job? = null
+    private val activeRecordingSamples = mutableListOf<SolarRecordingSample>()
+    private var recordingStartTimeMs: Long = 0L
 
     init {
         loadPersistedState()
+        refreshRecordings()
 
         viewModelScope.launch {
             sensorManager.readings.collect { readings ->
@@ -238,22 +248,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             20.0
         }
 
-        val savedDate = prefs.getString(KEY_STATS_DATE, currentStatsDate) ?: currentStatsDate
-        val isSameDay = savedDate == currentStatsDate
-        val savedWh = if (isSameDay) prefs.getFloat(KEY_ACCUMULATED_WH, 0f).toDouble() else 0.0
-        val savedPeak = if (isSameDay) prefs.getFloat(KEY_PEAK_IRRADIANCE, 0f).toDouble() else 0.0
-        val savedPeakTilt = if (isSameDay) prefs.getFloat(KEY_PEAK_TILT, 0f) else 0f
-        val savedPeakAzimuth = if (isSameDay) prefs.getFloat(KEY_PEAK_AZIMUTH, 0f) else 0f
-        if (!isSameDay) {
-            prefs.edit()
-                .putString(KEY_STATS_DATE, currentStatsDate)
-                .putFloat(KEY_ACCUMULATED_WH, 0f)
-                .putFloat(KEY_PEAK_IRRADIANCE, 0f)
-                .putFloat(KEY_PEAK_TILT, 0f)
-                .putFloat(KEY_PEAK_AZIMUTH, 0f)
-                .apply()
-        }
-
         // Diffuser mode intentionally always starts OFF after restart to avoid 5.2x errors if paper was removed.
         _uiState.update {
             it.copy(
@@ -272,11 +266,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lockedPanelAzimuthDeg = lockedAzimuth,
                 isManualLatitude = isManualLat,
                 latitudeDeg = savedLat,
-                locationProvider = if (isManualLat) "Manual Lat" else "Auto GPS",
-                accumulatedWattHours = savedWh,
-                peakIrradianceObserved = savedPeak,
-                measuredPeakTiltDeg = savedPeakTilt,
-                measuredPeakAzimuthDeg = savedPeakAzimuth
+                locationProvider = if (isManualLat) "Manual Lat" else "Auto GPS"
             )
         }
     }
@@ -323,49 +313,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         editor.apply()
     }
 
-    private fun persistDailyStats(state: SolarUiState) {
-        prefs.edit()
-            .putString(KEY_STATS_DATE, currentStatsDate)
-            .putFloat(KEY_ACCUMULATED_WH, state.accumulatedWattHours.toFloat())
-            .putFloat(KEY_PEAK_IRRADIANCE, state.peakIrradianceObserved.toFloat())
-            .putFloat(KEY_PEAK_TILT, state.measuredPeakTiltDeg)
-            .putFloat(KEY_PEAK_AZIMUTH, state.measuredPeakAzimuthDeg)
-            .apply()
-    }
-
     fun startSensors() {
         sensorManager.startListening()
         startLocationUpdates()
-        startEnergyAccumulation()
+        startMidnightCheck()
     }
 
     fun stopSensors() {
         sensorManager.stopListening()
         stopLocationUpdates()
-        stopEnergyAccumulation()
-        persistDailyStats(_uiState.value)
+        stopMidnightCheck()
     }
 
     override fun onCleared() {
         super.onCleared()
+        recordingJob?.cancel()
         stopSensors()
     }
 
-    private fun startEnergyAccumulation() {
-        lastCalculationTimeMs = System.currentTimeMillis()
-        if (energyAccumulationJob?.isActive != true) {
-            energyAccumulationJob = viewModelScope.launch {
+    private fun startMidnightCheck() {
+        if (midnightCheckJob?.isActive != true) {
+            midnightCheckJob = viewModelScope.launch {
                 while (isActive) {
-                    delay(1000)
-                    updateAccumulatedEnergy()
+                    delay(10_000)
+                    checkMidnightReset()
                 }
             }
         }
     }
 
-    private fun stopEnergyAccumulation() {
-        energyAccumulationJob?.cancel()
-        energyAccumulationJob = null
+    private fun stopMidnightCheck() {
+        midnightCheckJob?.cancel()
+        midnightCheckJob = null
     }
 
     private fun handleRealSensorReadings(readings: SensorReadings) {
@@ -522,21 +501,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         previousWasAligned = isAligned
 
-        // Track real physical peak sunlight angle
-        val isNewPeak = poaIrradiance > state.peakIrradianceObserved && poaIrradiance > 0.0
-        val newPeak = if (isNewPeak) poaIrradiance else state.peakIrradianceObserved
-        val peakTilt = if (isNewPeak) tilt else state.measuredPeakTiltDeg
-        val peakAzimuth = if (isNewPeak) azimuth else state.measuredPeakAzimuthDeg
-
         return state.copy(
             effectiveLux = effectiveLux.toDouble(),
             gRaw = gRaw,
             poaIrradiance = poaIrradiance,
             aoiDeg = aoiAngleDeg,
             cellTempC = cellTempC,
-            peakIrradianceObserved = newPeak,
-            measuredPeakTiltDeg = peakTilt,
-            measuredPeakAzimuthDeg = peakAzimuth,
             electricalMetrics = electrical,
             dailyYieldEstimate = dailyYieldEstimate,
             sunPosition = sun,
@@ -550,37 +520,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun updateAccumulatedEnergy() {
-        val now = System.currentTimeMillis()
-        val deltaSeconds = (now - lastCalculationTimeMs) / 1000.0
-        lastCalculationTimeMs = now
-
+    private fun checkMidnightReset() {
         val today = currentDateString()
         if (today != currentStatsDate) {
             currentStatsDate = today
             cachedYieldKey = null
-            _uiState.update { current ->
-                val reset = current.copy(
-                    accumulatedWattHours = 0.0,
-                    peakIrradianceObserved = current.poaIrradiance,
-                    measuredPeakTiltDeg = current.currentTiltDeg,
-                    measuredPeakAzimuthDeg = current.currentAzimuthDeg
-                )
-                persistDailyStats(reset)
-                reset
-            }
-            return
         }
+    }
 
-        _uiState.update { current ->
-            val powerW = current.electricalMetrics.livePowerW
-            val addedWattHours = (powerW * deltaSeconds) / 3600.0
-            val updated = current.copy(
-                accumulatedWattHours = current.accumulatedWattHours + addedWattHours
+    // --- Recording & CSV Export ---
+
+    fun startRecording() {
+        if (_uiState.value.isRecording) return
+        activeRecordingSamples.clear()
+        recordingStartTimeMs = System.currentTimeMillis()
+        captureRecordingSample()
+        _uiState.update {
+            it.copy(
+                isRecording = true,
+                recordingSampleCount = activeRecordingSamples.size,
+                recordingElapsedSeconds = 0,
+                recentlySavedRecording = null
             )
-            persistDailyStats(updated)
-            updated
         }
+        recordingJob?.cancel()
+        recordingJob = viewModelScope.launch {
+            while (isActive) {
+                delay(1000)
+                captureRecordingSample()
+                val elapsedSec = ((System.currentTimeMillis() - recordingStartTimeMs) / 1000L).toInt()
+                _uiState.update {
+                    it.copy(
+                        recordingSampleCount = activeRecordingSamples.size,
+                        recordingElapsedSeconds = elapsedSec
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopRecording(): SavedRecording? {
+        if (!_uiState.value.isRecording) return null
+        recordingJob?.cancel()
+        recordingJob = null
+        val saved = recordingManager.saveRecording(
+            samples = activeRecordingSamples.toList(),
+            timestampMs = recordingStartTimeMs
+        )
+        activeRecordingSamples.clear()
+        refreshRecordings()
+        _uiState.update {
+            it.copy(
+                isRecording = false,
+                recordingSampleCount = 0,
+                recordingElapsedSeconds = 0,
+                recentlySavedRecording = saved
+            )
+        }
+        return saved
+    }
+
+    fun dismissSavedRecordingSheet() {
+        _uiState.update { it.copy(recentlySavedRecording = null) }
+    }
+
+    fun deleteRecording(fileName: String) {
+        recordingManager.deleteRecording(fileName)
+        refreshRecordings()
+        _uiState.update { state ->
+            if (state.recentlySavedRecording?.fileName == fileName) {
+                state.copy(recentlySavedRecording = null)
+            } else {
+                state
+            }
+        }
+    }
+
+    fun shareRecording(context: Context, fileName: String): Boolean {
+        return recordingManager.shareRecording(context, fileName)
+    }
+
+    private fun refreshRecordings() {
+        val list = recordingManager.listRecordings()
+        _uiState.update { it.copy(savedRecordings = list) }
+    }
+
+    private fun captureRecordingSample() {
+        val state = _uiState.value
+        activeRecordingSamples.add(
+            SolarRecordingSample(
+                timestampMs = System.currentTimeMillis(),
+                lux = state.effectiveLux,
+                irradianceWm2 = state.poaIrradiance,
+                meterReadingWm2 = null,
+                tiltDeg = state.currentTiltDeg,
+                directionDeg = state.currentAzimuthDeg,
+                currentA = state.electricalMetrics.impA,
+                voltageV = state.electricalMetrics.vmpV,
+                powerW = state.electricalMetrics.livePowerW,
+                isDiffuserOn = state.isDiffuserMode,
+                calibrationGain = state.calibrationGain,
+                panelName = state.selectedPanel.name
+            )
+        )
     }
 
     fun triggerHapticClick() {
@@ -853,20 +895,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun resetDailyStats() {
-        currentStatsDate = currentDateString()
-        _uiState.update { current ->
-            val reset = current.copy(
-                accumulatedWattHours = 0.0,
-                peakIrradianceObserved = current.poaIrradiance,
-                measuredPeakTiltDeg = current.currentTiltDeg,
-                measuredPeakAzimuthDeg = current.currentAzimuthDeg
-            )
-            persistDailyStats(reset)
-            reset
-        }
-    }
-
     companion object {
         const val PREFS_NAME = "solarsense_prefs"
         private const val KEY_LEGACY_CAL_GAIN = "calibration_gain"
@@ -889,10 +917,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_LOCKED_AZIMUTH = "locked_panel_azimuth"
         private const val KEY_IS_MANUAL_LAT = "is_manual_latitude"
         private const val KEY_MANUAL_LAT = "manual_latitude_deg"
-        private const val KEY_STATS_DATE = "stats_date"
-        private const val KEY_ACCUMULATED_WH = "accumulated_wh"
-        private const val KEY_PEAK_IRRADIANCE = "peak_irradiance"
-        private const val KEY_PEAK_TILT = "peak_tilt"
-        private const val KEY_PEAK_AZIMUTH = "peak_azimuth"
     }
 }

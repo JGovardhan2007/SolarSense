@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,23 +23,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.example.MainViewModel
 import com.example.SolarUiState
+import com.example.data.SavedRecording
 import com.example.ui.theme.*
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     viewModel: MainViewModel,
@@ -49,6 +50,7 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
+    val context = LocalContext.current
     var showDiffuserDialog by remember { mutableStateOf(false) }
 
     if (showDiffuserDialog) {
@@ -66,6 +68,24 @@ fun DashboardScreen(
         )
     }
 
+    // Bottom popup shown right after tapping Stop Record
+    val recentlySaved = uiState.recentlySavedRecording
+    if (recentlySaved != null) {
+        RecordingSavedBottomSheet(
+            recording = recentlySaved,
+            onShare = {
+                viewModel.shareRecording(context, recentlySaved.fileName)
+                viewModel.dismissSavedRecordingSheet()
+            },
+            onDelete = {
+                viewModel.deleteRecording(recentlySaved.fileName)
+            },
+            onDismiss = {
+                viewModel.dismissSavedRecordingSheet()
+            }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -73,20 +93,20 @@ fun DashboardScreen(
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Top App Header
+        // Top App Header (no clutter subtitle)
         DashboardHeader(
             uiState = uiState,
             onOpenDiffuserDialog = { showDiffuserDialog = true }
         )
 
-        // Hardware Sensor Missing Banner (if running on hardware without light sensor)
+        // Hardware Sensor Missing Banner
         if (!uiState.hasHardwareLightSensor) {
             HardwareSensorMissingCard()
         }
 
-        // Diffuser / Saturation Warning Banner
+        // Saturation Warning Banner
         SaturationWarningBanner(
             uiState = uiState,
             onOpenDiffuserDialog = { showDiffuserDialog = true }
@@ -94,24 +114,26 @@ fun DashboardScreen(
 
         // Live Circular Solar Gauge (0 - 1200 W/m²)
         SolarGaugeCard(
-            irradiance = uiState.poaIrradiance,
-            peakIrradiance = uiState.peakIrradianceObserved,
-            effectiveLux = uiState.effectiveLux,
-            isDiffuser = uiState.isDiffuserMode,
-            onOpenDiffuserDialog = { showDiffuserDialog = true }
+            irradiance = uiState.poaIrradiance
         )
 
-        // 4-Grid PV Electrical Metrics (Power, Current, Voltage, Projected Yield)
+        // 4-Grid PV Electrical Metrics (Power, Current, Voltage, Est. Daily Yield)
         PvElectricalMetricsGrid(uiState = uiState)
 
-        // Alignment Quick Glance & Navigation Banner
+        // Full-width Record button placed after the 4 PV output boxes
+        RecordingControlCard(
+            isRecording = uiState.isRecording,
+            sampleCount = uiState.recordingSampleCount,
+            elapsedSeconds = uiState.recordingElapsedSeconds,
+            onStartRecord = { viewModel.startRecording() },
+            onStopRecord = { viewModel.stopRecording() }
+        )
+
+        // Single-line Alignment Quick Card
         AlignmentQuickCard(
             uiState = uiState,
             onNavigate = onNavigateToAlignment
         )
-
-        // Selected Panel Summary Chip
-        PanelSummaryBar(uiState = uiState)
 
         Spacer(modifier = Modifier.height(12.dp))
     }
@@ -129,28 +151,20 @@ private fun DashboardHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(if (uiState.poaIrradiance > 10.0) SolarAmber else SolarMuted)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "SOLARSENSE",
-                    color = SolarOnyx,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 1.sp
-                )
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(if (uiState.poaIrradiance > 10.0) SolarAmber else SolarMuted)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Real Hardware Solar Meter & PV Predictor",
-                color = SolarCharcoal,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+                text = "SOLARSENSE",
+                color = SolarOnyx,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.sp
             )
         }
 
@@ -164,7 +178,7 @@ private fun DashboardHeader(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
-                .height(36.dp)
+                .height(48.dp)
                 .border(1.dp, SolarCardBorder, RoundedCornerShape(12.dp))
                 .testTag("diffuser_mode_button")
         ) {
@@ -175,7 +189,7 @@ private fun DashboardHeader(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = if (uiState.isDiffuserMode) "Paper Diffuser: 5.2x ON" else "Paper Diffuser",
+                text = if (uiState.isDiffuserMode) "Diffuser 5.2x ON" else "Paper Diffuser",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -213,7 +227,7 @@ private fun HardwareSensorMissingCard() {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "This device does not have a physical ambient light sensor. Install on a physical Android phone to measure live sunlight.",
+                    text = "Run on a physical Android phone to measure live sunlight.",
                     color = SolarCharcoal,
                     fontSize = 11.sp,
                     lineHeight = 15.sp
@@ -245,20 +259,13 @@ private fun SaturationWarningBanner(
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(SolarWarningOrange.copy(alpha = 0.15f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.WarningAmber,
-                        contentDescription = "Saturation Warning",
-                        tint = SolarWarningOrange,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = "Saturation Warning",
+                    tint = SolarWarningOrange,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Sensor Approaching Saturation",
@@ -267,10 +274,9 @@ private fun SaturationWarningBanner(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Light exceeds ~${uiState.maxSensorRange.toInt()} lx. Cover sensor with white paper and tap Diffuser 5.2x.",
+                        text = "Exceeds ~${uiState.maxSensorRange.toInt()} lx. Cover with white paper.",
                         color = SolarCharcoal,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp
+                        fontSize = 11.sp
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
@@ -279,7 +285,7 @@ private fun SaturationWarningBanner(
                     colors = ButtonDefaults.buttonColors(containerColor = SolarWarningOrange),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.height(32.dp)
+                    modifier = Modifier.height(48.dp)
                 ) {
                     Text("Enable 5.2x", color = SolarWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
@@ -290,11 +296,7 @@ private fun SaturationWarningBanner(
 
 @Composable
 private fun SolarGaugeCard(
-    irradiance: Double,
-    peakIrradiance: Double,
-    effectiveLux: Double,
-    isDiffuser: Boolean,
-    onOpenDiffuserDialog: () -> Unit = {}
+    irradiance: Double
 ) {
     val animatedIrradiance by animateFloatAsState(
         targetValue = irradiance.toFloat(),
@@ -314,10 +316,9 @@ private fun SolarGaugeCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 18.dp, bottom = 16.dp, start = 16.dp, end = 16.dp),
+                .padding(top = 16.dp, bottom = 14.dp, start = 16.dp, end = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Mode Header Badge
             Row(
                 modifier = Modifier
                     .background(SolarSlate, RoundedCornerShape(12.dp))
@@ -333,7 +334,7 @@ private fun SolarGaugeCard(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "PLANE OF ARRAY (POA) IRRADIANCE",
+                    text = "POA IRRADIANCE",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = SolarOnyx,
@@ -341,17 +342,16 @@ private fun SolarGaugeCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Canvas Gauge Dial
             Box(
                 modifier = Modifier
-                    .size(240.dp)
+                    .size(230.dp)
                     .padding(8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeWidth = 24.dp.toPx()
+                    val strokeWidth = 22.dp.toPx()
                     val diameter = size.minDimension - strokeWidth
                     val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
                     val arcSize = Size(diameter, diameter)
@@ -359,7 +359,6 @@ private fun SolarGaugeCard(
                     val startAngle = 135f
                     val sweepMax = 270f
 
-                    // Background Track
                     drawArc(
                         color = Color(0xFFF3F4F6),
                         startAngle = startAngle,
@@ -370,7 +369,6 @@ private fun SolarGaugeCard(
                         style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                     )
 
-                    // Progress Fill (0 - 1200 W/m²)
                     val fraction = (animatedIrradiance / 1200f).coerceIn(0f, 1f)
                     val currentSweep = sweepMax * fraction
 
@@ -391,7 +389,6 @@ private fun SolarGaugeCard(
                         )
                     }
 
-                    // Tick Marks (0, 300, 600, 900, 1200)
                     val radius = diameter / 2f
                     val center = Offset(size.width / 2f, size.height / 2f)
                     for (i in 0..4) {
@@ -416,7 +413,6 @@ private fun SolarGaugeCard(
                     }
                 }
 
-                // Center Numerical Callout
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = String.format(Locale.US, "%.0f", animatedIrradiance),
@@ -450,86 +446,128 @@ private fun SolarGaugeCard(
                     )
                 }
             }
-
-            // Bottom Sub-metrics (Peak, Calibrated Lux, Diffuser Status)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceAround
-            ) {
-                MetricMiniItem(
-                    label = "Peak Today",
-                    value = String.format(Locale.US, "%.0f W/m²", peakIrradiance),
-                    icon = Icons.Default.NorthEast
-                )
-                Box(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .width(1.dp)
-                        .background(Color(0xFFE5E7EB))
-                )
-                MetricMiniItem(
-                    label = "Calibrated Lux",
-                    value = String.format(Locale.US, "%,.0f lx", effectiveLux),
-                    icon = Icons.Default.Lightbulb
-                )
-                Box(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .width(1.dp)
-                        .background(Color(0xFFE5E7EB))
-                )
-                MetricMiniItem(
-                    label = "Diffuser",
-                    value = if (isDiffuser) "5.2x Active" else "Standard 1x",
-                    icon = Icons.Default.Shield,
-                    onClick = onOpenDiffuserDialog
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun MetricMiniItem(
-    label: String,
-    value: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: (() -> Unit)? = null
+private fun RecordingControlCard(
+    isRecording: Boolean,
+    sampleCount: Int,
+    elapsedSeconds: Int,
+    onStartRecord: () -> Unit,
+    onStopRecord: () -> Unit
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = if (onClick != null) {
-            Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { onClick() }
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-        } else {
-            Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        }
+    val mins = elapsedSeconds / 60
+    val secs = elapsedSeconds % 60
+    val timerText = String.format(Locale.US, "%02d:%02d", mins, secs)
+
+    Button(
+        onClick = { if (isRecording) onStopRecord() else onStartRecord() },
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (isRecording) SolarWarningOrange else SolarAmber,
+            contentColor = if (isRecording) SolarWhite else SolarOnyx
+        ),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .testTag("record_toggle_button")
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = SolarCharcoal,
-                modifier = Modifier.size(12.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+            imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = if (isRecording) "Stop Record  •  $timerText ($sampleCount)" else "Start Recording",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Black
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecordingSavedBottomSheet(
+    recording: SavedRecording,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = SolarWhite,
+        modifier = Modifier.testTag("recording_saved_bottom_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text(
-                text = label,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
+                text = "Recording Saved",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                color = SolarOnyx
+            )
+            val errSuffix = recording.avgErrorPercent?.let {
+                String.format(Locale.US, " • Avg err: %.1f%%", it)
+            } ?: ""
+            Text(
+                text = "${recording.displayName} • ${recording.rowCount} rows$errSuffix",
+                fontSize = 13.sp,
                 color = SolarCharcoal
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onShare,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SolarAmber,
+                        contentColor = SolarOnyx
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("sheet_share_recording_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Share", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = onDelete,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, SolarWarningOrange.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SolarWarningOrange),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("sheet_delete_recording_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Delete", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
-        Text(
-            text = value,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = SolarOnyx
-        )
     }
 }
 
@@ -561,12 +599,10 @@ private fun PvElectricalMetricsGrid(uiState: SolarUiState) {
             )
         }
 
-        // 2x2 Grid of High-Impact Cards
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Live Power (W)
             ElectricalCard(
                 title = "Live Power",
                 value = String.format(Locale.US, "%.1f", metrics.livePowerW),
@@ -577,7 +613,6 @@ private fun PvElectricalMetricsGrid(uiState: SolarUiState) {
                 modifier = Modifier.weight(1f)
             )
 
-            // Operating Current (A)
             ElectricalCard(
                 title = "Operating Current",
                 value = String.format(Locale.US, "%.2f", metrics.impA),
@@ -593,7 +628,6 @@ private fun PvElectricalMetricsGrid(uiState: SolarUiState) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Operating Voltage (V)
             ElectricalCard(
                 title = "Operating Voltage",
                 value = String.format(Locale.US, "%.2f", metrics.vmpV),
@@ -604,7 +638,6 @@ private fun PvElectricalMetricsGrid(uiState: SolarUiState) {
                 modifier = Modifier.weight(1f)
             )
 
-            // Live-Scaled Daily Yield Estimate (kWh)
             val yieldEst = uiState.dailyYieldEstimate
             val yieldSubtext = if (yieldEst.isLiveScaled) {
                 String.format(
@@ -612,7 +645,7 @@ private fun PvElectricalMetricsGrid(uiState: SolarUiState) {
                     "Clear: %.2f • %.0f%% sky%s",
                     yieldEst.clearSkyKwh,
                     yieldEst.cloudFactor * 100.0,
-                    if (uiState.isPanelPositionLocked) " 🔒" else ""
+                    if (uiState.isPanelPositionLocked) " • Locked" else ""
                 )
             } else {
                 String.format(
@@ -645,8 +678,7 @@ private fun ElectricalCard(
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = modifier
-            .border(1.dp, SolarCardBorder, RoundedCornerShape(18.dp)),
+        modifier = modifier.border(1.dp, SolarCardBorder, RoundedCornerShape(18.dp)),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = SolarSlate)
     ) {
@@ -719,158 +751,46 @@ private fun AlignmentQuickCard(
     uiState: SolarUiState,
     onNavigate: () -> Unit
 ) {
+    val isAligned = uiState.sunPosition.isDaylight && uiState.isOptimalAlignment
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onNavigate() }
-            .border(1.dp, if (uiState.isOptimalAlignment) SolarAmber else SolarCardBorder, RoundedCornerShape(18.dp))
+            .border(1.dp, if (isAligned) SolarAmber else SolarCardBorder, RoundedCornerShape(14.dp))
             .testTag("alignment_shortcut_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (uiState.isOptimalAlignment) SolarWarmCream else SolarWhite
+            containerColor = if (isAligned) SolarWarmCream else SolarWhite
         )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .background(if (uiState.isOptimalAlignment) SolarAmber else SolarSlate, CircleShape)
-                    .border(1.dp, SolarCardBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Default.Explore,
+                    imageVector = if (isAligned) Icons.Default.CheckCircle else Icons.Default.Explore,
                     contentDescription = null,
-                    tint = if (uiState.isOptimalAlignment) SolarWhite else SolarOnyx,
-                    modifier = Modifier.size(22.dp)
+                    tint = if (isAligned) SolarSuccessAmber else SolarOnyx,
+                    modifier = Modifier.size(18.dp)
                 )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Panel Alignment Tool",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SolarOnyx
-                    )
-                    if (uiState.isOptimalAlignment) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "OPTIMAL LOCK",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black,
-                            color = SolarSuccessAmber,
-                            modifier = Modifier
-                                .background(SolarWhite, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                val latDir = if (uiState.latitudeDeg >= 0) "N" else "S"
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = when {
-                        uiState.isLocationAcquired -> String.format(
-                            Locale.US,
-                            "Tilt: %.0f° (Opt: %.0f°) • Azimuth: %.0f° (Sun: %.0f°)",
-                            uiState.currentTiltDeg,
-                            uiState.optimalTiltDeg,
-                            uiState.currentAzimuthDeg,
-                            uiState.optimalAzimuthDeg
-                        )
-                        uiState.isManualLatitude -> String.format(
-                            Locale.US,
-                            "Tilt: %.0f° (Opt: %.0f°) • Manual Lat: %.1f° %s",
-                            uiState.currentTiltDeg,
-                            uiState.optimalTiltDeg,
-                            abs(uiState.latitudeDeg),
-                            latDir
-                        )
-                        else -> String.format(
-                            Locale.US,
-                            "Tilt: %.0f° (Opt: %.0f°) • Default Lat: %.0f° %s (No GPS)",
-                            uiState.currentTiltDeg,
-                            uiState.optimalTiltDeg,
-                            abs(uiState.latitudeDeg),
-                            latDir
-                        )
-                    },
-                    fontSize = 11.sp,
-                    color = SolarCharcoal
+                    text = if (isAligned) "Aligned" else "Adjust panel →",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SolarOnyx
                 )
             }
-
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = "Open Alignment",
                 tint = SolarCharcoal
             )
-        }
-    }
-}
-
-@Composable
-private fun PanelSummaryBar(uiState: SolarUiState) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, SolarCardBorder, RoundedCornerShape(14.dp)),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = SolarSlate)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = "ACTIVE PV ARRAY",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SolarCharcoal,
-                    letterSpacing = 0.5.sp
-                )
-                Text(
-                    text = "${uiState.selectedPanel.name} (${uiState.selectedPanel.ratedWatts.toInt()}W)",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Black,
-                    color = SolarOnyx
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = String.format(Locale.US, "Session: %.1f Wh", uiState.accumulatedWattHours),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SolarCharcoal,
-                    modifier = Modifier
-                        .background(SolarWhite, RoundedCornerShape(6.dp))
-                        .border(1.dp, SolarCardBorder, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
-                Text(
-                    text = String.format(Locale.US, "Eff: %.1f%%", uiState.electricalMetrics.efficiencyPercent),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SolarAmber,
-                    modifier = Modifier
-                        .background(SolarWarmCream, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
         }
     }
 }
@@ -886,119 +806,53 @@ fun PaperDiffuserDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier
-            .fillMaxWidth(0.94f)
-            .padding(vertical = 16.dp)
+            .fillMaxWidth(0.92f)
             .border(1.dp, SolarCardBorder, RoundedCornerShape(24.dp))
             .testTag("paper_diffuser_dialog"),
         shape = RoundedCornerShape(24.dp),
         containerColor = SolarWhite,
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .background(SolarWarmCream, CircleShape)
-                        .border(1.dp, SolarAmber.copy(alpha = 0.5f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FilterFrames,
-                        contentDescription = null,
-                        tint = SolarAmber,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = "Paper Diffuser Mode",
-                        color = SolarOnyx,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Text(
-                        text = if (isCurrentlyActive) "5.2x Active • Tap to disable" else "5.2x Optical Range Extender",
-                        color = SolarCharcoal,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.FilterFrames,
+                    contentDescription = null,
+                    tint = SolarAmber,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Paper Diffuser (5.2x)",
+                    color = SolarOnyx,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black
+                )
             }
         },
         text = {
-            val scrollState = rememberScrollState()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Point 1: What is this paper diffuser?
-                DiffuserPointCard(
-                    pointNumber = "1",
-                    title = "What is a Paper Diffuser?",
-                    body = "Smartphone ambient light sensors are engineered for indoor lighting (0 to 10,000 lux) and physically max out or 'clip' around 30,000 to 40,000 lux. Direct sunlight easily reaches 100,000+ lux (over 1,000 W/m²).\n\nWithout a diffuser, direct sunlight completely blinds the bare sensor, causing the app to freeze at a false low reading. Placing paper over the sensor works like 'sunglasses' to attenuate the light into the sensor's safe measurement zone.",
-                    badge = "Concept"
-                )
-
-                // Point 2: What to do and how?
-                DiffuserPointCard(
-                    pointNumber = "2",
-                    title = "What to Do & How?",
-                    body = "1. Get a single sheet of standard white copy/printer paper (standard 80 gsm).\n2. Locate your phone's ambient light sensor on the top front screen bezel (usually beside the front camera or speaker).\n3. Lay the single layer of paper flat over the sensor.\n4. Point your phone screen directly at the sun or at the exact tilt angle of your solar panels.",
-                    badge = "Action"
-                )
-
-                // Point 3: How the app calculates (multiply with 5.2 & why)
-                DiffuserPointCard(
-                    pointNumber = "3",
-                    title = "How the App Calculates (5.2x Multiplier & Why)",
-                    body = "• Optical Reduction: Standard 80 gsm white paper reflects and scatters ~80.8% of incoming sunlight, allowing only ~19.2% (1 / 5.2) of light through to the photodiode.\n\n• Safe Measurement: When 100,000 lux sunlight hits the paper, the sensor under it reads ~19,200 lux (100,000 ÷ 5.2). This comfortably fits below the sensor's 30,000-40,000 lux limit with zero clipping!\n\n• True Sunlight Math: The app multiplies the sensor reading by 5.2x to reverse the reduction (19,200 lux × 5.2 = 100,000 lux), then divides by 116.0 to calculate true Plane of Array Irradiance (~862 W/m²).",
-                    badge = "Math & Physics"
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DiffuserShortStep("1", "Place one sheet of white copy paper flat over the front light sensor.")
+                DiffuserShortStep("2", "Aim the screen at the sun or match your panel's tilt.")
+                DiffuserShortStep("3", "Turn this on in bright sun to prevent sensor clipping (multiplies by 5.2×).")
             }
         },
         confirmButton = {
-            if (isCurrentlyActive) {
-                Button(
-                    onClick = onTurnOff,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SolarSlate,
-                        contentColor = SolarOnyx
-                    ),
-                    border = BorderStroke(1.dp, SolarCardBorder),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .testTag("diffuser_turn_off_button")
-                        .height(44.dp)
-                ) {
-                    Text(
-                        text = "Turn Off",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                }
-            } else {
-                Button(
-                    onClick = onTurnOn,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SolarAmber,
-                        contentColor = SolarOnyx
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .testTag("diffuser_turn_on_button")
-                        .height(44.dp)
-                ) {
-                    Text(
-                        text = "Turn On",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                }
+            Button(
+                onClick = if (isCurrentlyActive) onTurnOff else onTurnOn,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isCurrentlyActive) SolarSlate else SolarAmber,
+                    contentColor = SolarOnyx
+                ),
+                border = if (isCurrentlyActive) BorderStroke(1.dp, SolarCardBorder) else null,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag(if (isCurrentlyActive) "diffuser_turn_off_button" else "diffuser_turn_on_button")
+            ) {
+                Text(
+                    text = if (isCurrentlyActive) "Turn Off" else "Turn On",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
             }
         },
         dismissButton = {
@@ -1006,93 +860,36 @@ fun PaperDiffuserDialog(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, SolarCardBorder),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = SolarCharcoal
-                ),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = SolarCharcoal),
                 modifier = Modifier
+                    .height(48.dp)
                     .testTag("diffuser_cancel_button")
-                    .height(44.dp)
             ) {
-                Text(
-                    text = "Cancel",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
-                )
+                Text("Cancel", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
         }
     )
 }
 
 @Composable
-private fun DiffuserPointCard(
-    pointNumber: String,
-    title: String,
-    body: String,
-    badge: String
-) {
-    Card(
+private fun DiffuserShortStep(number: String, text: String) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, SolarCardBorder, RoundedCornerShape(16.dp)),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SolarSlate)
+            .background(SolarSlate, RoundedCornerShape(12.dp))
+            .border(1.dp, SolarCardBorder, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp)
+                .size(24.dp)
+                .background(SolarAmber, CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .background(SolarAmber, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = pointNumber,
-                            color = SolarOnyx,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = title,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SolarOnyx
-                    )
-                }
-                Text(
-                    text = badge,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SolarCharcoal,
-                    modifier = Modifier
-                        .background(SolarWhite, RoundedCornerShape(6.dp))
-                        .border(1.dp, SolarCardBorder, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = body,
-                fontSize = 12.sp,
-                color = SolarCharcoal,
-                lineHeight = 17.sp
-            )
+            Text(text = number, color = SolarOnyx, fontSize = 12.sp, fontWeight = FontWeight.Black)
         }
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(text = text, fontSize = 13.sp, color = SolarOnyx, lineHeight = 18.sp)
     }
 }
-

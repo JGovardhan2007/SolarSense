@@ -88,4 +88,26 @@ class ExampleRobolectricTest {
         assertEquals(43.0, state.selectedPanel.noctC, 0.1)
         assertTrue(state.isPanelPositionLocked)
     }
+
+    @Test
+    fun `start stop and delete recording updates saved history and bottom sheet state`() {
+        val recordingsDir = java.io.File(app.filesDir, "recordings")
+        recordingsDir.deleteRecursively()
+
+        val vm = MainViewModel(app)
+        vm.startRecording()
+        assertTrue(vm.uiState.value.isRecording)
+        assertEquals(1, vm.uiState.value.recordingSampleCount)
+
+        val saved = vm.stopRecording()
+        assertFalse(vm.uiState.value.isRecording)
+        assertEquals(saved?.fileName, vm.uiState.value.recentlySavedRecording?.fileName)
+        assertEquals(1, vm.uiState.value.savedRecordings.size)
+        assertEquals(1, saved!!.rowCount)
+
+        // Delete removes file, clears history and dismisses bottom sheet
+        vm.deleteRecording(saved.fileName)
+        assertNull(vm.uiState.value.recentlySavedRecording)
+        assertTrue(vm.uiState.value.savedRecordings.isEmpty())
+    }
 }
