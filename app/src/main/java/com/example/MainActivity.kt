@@ -83,7 +83,12 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_START -> viewModel.startSensors()
-                            Lifecycle.Event.ON_STOP -> viewModel.stopSensors()
+                            Lifecycle.Event.ON_STOP -> {
+                                if (!isChangingConfigurations) {
+                                    viewModel.stopRecording()
+                                }
+                                viewModel.stopSensors()
+                            }
                             else -> {}
                         }
                     }

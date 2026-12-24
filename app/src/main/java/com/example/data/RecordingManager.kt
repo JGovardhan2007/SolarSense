@@ -3,17 +3,18 @@ package com.example.data
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 data class SolarRecordingSample(
     val timestampMs: Long,
     val lux: Double,
     val irradianceWm2: Double,
-    val meterReadingWm2: Double?,
     val tiltDeg: Float,
     val directionDeg: Float,
     val currentA: Double,
@@ -22,25 +23,56 @@ data class SolarRecordingSample(
     val isDiffuserOn: Boolean,
     val calibrationGain: Float,
     val panelName: String
-) {
-    val errorPercent: Double?
-        get() = meterReadingWm2?.takeIf { it > 0.0 }?.let { meter ->
-            abs(irradianceWm2 - meter) / meter * 100.0
-        }
-}
+)
 
 data class SavedRecording(
     val fileName: String,
     val displayName: String,
     val filePath: String,
     val rowCount: Int,
-    val timestampMs: Long,
-    val avgErrorPercent: Double?
+    val timestampMs: Long
 )
+
+class RecordingSession internal constructor(
+    val file: File,
+    val startTimestampMs: Long,
+    private val writer: BufferedWriter
+) {
+    var rowCount: Int = 0
+        internal set
+    var isClosed: Boolean = false
+        internal set
+
+    @Synchronized
+    fun appendRow(csvRow: String): Boolean {
+        if (isClosed) return false
+        return try {
+            writer.write(csvRow)
+            writer.newLine()
+            writer.flush()
+            rowCount += 1
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        if (isClosed) return
+        isClosed = true
+        try {
+            writer.flush()
+        } catch (_: Exception) {}
+        try {
+            writer.close()
+        } catch (_: Exception) {}
+    }
+}
 
 object RecordingCsvFormatter {
     const val CSV_HEADER =
-        "time,lux,irradiance,meter reading,error %,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel"
+        "time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel"
 
     private val timeFormat = ThreadLocal.withInitial {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
@@ -48,12 +80,6 @@ object RecordingCsvFormatter {
 
     fun formatCsvRow(sample: SolarRecordingSample): String {
         val time = timeFormat.get()!!.format(Date(sample.timestampMs))
-        val meterStr = sample.meterReadingWm2?.takeIf { it > 0.0 }?.let {
-            String.format(Locale.US, "%.1f", it)
-        } ?: ""
-        val errStr = sample.errorPercent?.let {
-            String.format(Locale.US, "%.1f", it)
-        } ?: ""
         val diffuserStr = if (sample.isDiffuserOn) "ON" else "OFF"
         val escapedPanel = escapeCsv(sample.panelName)
 
@@ -61,8 +87,6 @@ object RecordingCsvFormatter {
             time,
             String.format(Locale.US, "%.1f", sample.lux),
             String.format(Locale.US, "%.1f", sample.irradianceWm2),
-            meterStr,
-            errStr,
             String.format(Locale.US, "%.1f", sample.tiltDeg),
             String.format(Locale.US, "%.1f", sample.directionDeg),
             String.format(Locale.US, "%.2f", sample.currentA),
@@ -104,34 +128,68 @@ class RecordingManager(private val context: Context) {
     private val fileNameFormat = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US)
     private val displayNameFormat = SimpleDateFormat("MMM d, HH:mm:ss", Locale.US)
 
+    /**
+     * Opens a new CSV file on disk immediately and writes/flushes the header.
+     * Samples written via [appendSample] are flushed right away so data survives process kills.
+     */
+    fun beginRecording(timestampMs: Long = System.currentTimeMillis()): RecordingSession? {
+        val baseName = "SolarSense_${fileNameFormat.format(Date(timestampMs))}.csv"
+        val candidate = resolveSafeFile(baseName) ?: return null
+        val targetFile = if (candidate.exists()) {
+            val suffix = (timestampMs % 1000).toString().padStart(3, '0')
+            resolveSafeFile("SolarSense_${fileNameFormat.format(Date(timestampMs))}_$suffix.csv") ?: candidate
+        } else {
+            candidate
+        }
+
+        return try {
+            val writer = BufferedWriter(
+                OutputStreamWriter(FileOutputStream(targetFile, false), Charsets.UTF_8)
+            )
+            writer.write(RecordingCsvFormatter.CSV_HEADER)
+            writer.newLine()
+            writer.flush()
+            RecordingSession(
+                file = targetFile,
+                startTimestampMs = timestampMs,
+                writer = writer
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun appendSample(session: RecordingSession, sample: SolarRecordingSample): Boolean {
+        val row = RecordingCsvFormatter.formatCsvRow(sample)
+        return session.appendRow(row)
+    }
+
+    /**
+     * Flushes and closes the recording session. Deletes the file if zero rows were written.
+     */
+    fun finishRecording(session: RecordingSession): SavedRecording? {
+        session.close()
+        if (session.rowCount <= 0 || !session.file.exists()) {
+            session.file.delete()
+            return null
+        }
+        return SavedRecording(
+            fileName = session.file.name,
+            displayName = formatDisplayName(session.file, session.startTimestampMs),
+            filePath = session.file.absolutePath,
+            rowCount = session.rowCount,
+            timestampMs = session.startTimestampMs
+        )
+    }
+
     fun saveRecording(
         samples: List<SolarRecordingSample>,
         timestampMs: Long = System.currentTimeMillis()
     ): SavedRecording? {
         if (samples.isEmpty()) return null
-        val fileName = "SolarSense_${fileNameFormat.format(Date(timestampMs))}.csv"
-        val file = resolveSafeFile(fileName) ?: return null
-        val uniqueFile = if (file.exists()) {
-            val suffix = (timestampMs % 1000).toString().padStart(3, '0')
-            resolveSafeFile("SolarSense_${fileNameFormat.format(Date(timestampMs))}_$suffix.csv") ?: file
-        } else {
-            file
-        }
-
-        val csv = RecordingCsvFormatter.buildCsvContent(samples)
-        uniqueFile.writeText(csv, Charsets.UTF_8)
-
-        val errors = samples.mapNotNull { it.errorPercent }
-        val avgError = if (errors.isNotEmpty()) errors.average() else null
-
-        return SavedRecording(
-            fileName = uniqueFile.name,
-            displayName = formatDisplayName(uniqueFile, timestampMs),
-            filePath = uniqueFile.absolutePath,
-            rowCount = samples.size,
-            timestampMs = timestampMs,
-            avgErrorPercent = avgError
-        )
+        val session = beginRecording(timestampMs) ?: return null
+        samples.forEach { appendSample(session, it) }
+        return finishRecording(session)
     }
 
     fun listRecordings(): List<SavedRecording> {
@@ -142,7 +200,7 @@ class RecordingManager(private val context: Context) {
 
         return files
             .sortedByDescending { it.lastModified() }
-            .map { file -> parseMetadata(file) }
+            .mapNotNull { file -> parseMetadata(file) }
     }
 
     fun deleteRecording(fileName: String): Boolean {
@@ -182,26 +240,21 @@ class RecordingManager(private val context: Context) {
         return File(recordingsDir, fileName)
     }
 
-    private fun parseMetadata(file: File): SavedRecording {
+    private fun parseMetadata(file: File): SavedRecording? {
         val lines = try {
             file.readLines(Charsets.UTF_8)
         } catch (_: Exception) {
-            emptyList()
+            return null
         }
         val dataLines = if (lines.size > 1) lines.drop(1).filter { it.isNotBlank() } else emptyList()
-        val parsedErrors = dataLines.mapNotNull { line ->
-            val cols = line.split(',')
-            cols.getOrNull(4)?.toDoubleOrNull()
-        }
-        val avgError = if (parsedErrors.isNotEmpty()) parsedErrors.average() else null
+        if (dataLines.isEmpty()) return null
 
         return SavedRecording(
             fileName = file.name,
             displayName = formatDisplayName(file, file.lastModified()),
             filePath = file.absolutePath,
             rowCount = dataLines.size,
-            timestampMs = file.lastModified(),
-            avgErrorPercent = avgError
+            timestampMs = file.lastModified()
         )
     }
 

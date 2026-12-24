@@ -99,6 +99,16 @@ class ExampleRobolectricTest {
         assertTrue(vm.uiState.value.isRecording)
         assertEquals(1, vm.uiState.value.recordingSampleCount)
 
+        // Verify CSV is already written & flushed to disk before Stop is pressed (crash-safe)
+        val inProgressFiles = recordingsDir.listFiles { f -> f.isFile && f.name.endsWith(".csv") }
+        assertEquals(1, inProgressFiles?.size ?: 0)
+        val inProgressLines = inProgressFiles!![0].readLines()
+        assertEquals(2, inProgressLines.size)
+        assertEquals(
+            "time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel",
+            inProgressLines[0]
+        )
+
         val saved = vm.stopRecording()
         assertFalse(vm.uiState.value.isRecording)
         assertEquals(saved?.fileName, vm.uiState.value.recentlySavedRecording?.fileName)

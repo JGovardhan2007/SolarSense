@@ -514,11 +514,8 @@ private fun RecordingSavedBottomSheet(
                 fontWeight = FontWeight.Black,
                 color = SolarOnyx
             )
-            val errSuffix = recording.avgErrorPercent?.let {
-                String.format(Locale.US, " • Avg err: %.1f%%", it)
-            } ?: ""
             Text(
-                text = "${recording.displayName} • ${recording.rowCount} rows$errSuffix",
+                text = "${recording.displayName} • ${recording.rowCount} rows",
                 fontSize = 13.sp,
                 color = SolarCharcoal
             )
@@ -648,11 +645,9 @@ private fun PvElectricalMetricsGrid(uiState: SolarUiState) {
                     if (uiState.isPanelPositionLocked) " • Locked" else ""
                 )
             } else {
-                String.format(
-                    Locale.US,
-                    "Clear baseline%s",
-                    if (uiState.isPanelPositionLocked) " • Locked" else " (night)"
-                )
+                val reason = if (!uiState.sunPosition.isDaylight) "night" else "low sun"
+                val lockSuffix = if (uiState.isPanelPositionLocked) " • Locked" else ""
+                "Clear baseline ($reason)$lockSuffix"
             }
             ElectricalCard(
                 title = "Est. Daily Yield",

@@ -631,11 +631,8 @@ private fun SavedRecordingsCard(
                                 fontWeight = FontWeight.Bold,
                                 color = SolarOnyx
                             )
-                            val errText = rec.avgErrorPercent?.let {
-                                String.format(Locale.US, " • Err %.1f%%", it)
-                            } ?: ""
                             Text(
-                                text = "${rec.rowCount} rows$errText",
+                                text = "${rec.rowCount} rows",
                                 fontSize = 11.sp,
                                 color = SolarCharcoal
                             )

@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.RecordingManager
+import com.example.data.RecordingSession
 import com.example.data.SavedRecording
 import com.example.data.SolarRecordingSample
 import com.example.dsp.HysteresisTrigger
@@ -167,8 +168,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentStatsDate = currentDateString()
     private var midnightCheckJob: Job? = null
     private var recordingJob: Job? = null
-    private val activeRecordingSamples = mutableListOf<SolarRecordingSample>()
+    private var activeRecordingSession: RecordingSession? = null
     private var recordingStartTimeMs: Long = 0L
+
+    // Rolling window (up to ~30s of 1 Hz samples) to smooth sky transmission ratio for daily yield
+    private val cloudWindowLock = Any()
+    private val cloudFactorWindow = ArrayDeque<Double>()
+    private var lastCloudSampleMs: Long = 0L
 
     init {
         loadPersistedState()
@@ -327,7 +333,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        recordingJob?.cancel()
+        stopRecording()
         stopSensors()
     }
 
@@ -464,13 +470,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cachedClearSkyYieldKwh = computed
             computed
         }
-        val dailyYieldEstimate = SolarPhysicsEngine.calculateScaledDailyYieldKwh(
+        val rawYieldEstimate = SolarPhysicsEngine.calculateScaledDailyYieldKwh(
             clearSkyPanelDailyKwh = clearSkyDailyKwh,
             measuredPoaWm2 = poaIrradiance,
             currentSun = sun,
             sensorTiltDeg = tilt.toDouble(),
             sensorAzimuthDeg = azimuth.toDouble()
         )
+        val dailyYieldEstimate = if (rawYieldEstimate.isLiveScaled) {
+            val smoothedFactor = smoothCloudFactor(rawYieldEstimate.cloudFactor)
+            rawYieldEstimate.copy(
+                estimatedKwh = max(0.0, clearSkyDailyKwh * smoothedFactor),
+                cloudFactor = smoothedFactor
+            )
+        } else {
+            rawYieldEstimate
+        }
 
         // Live current on tilted plane matches Dashboard 1:1
         val orientationCurrentA = electrical.impA
@@ -520,11 +535,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun smoothCloudFactor(currentFactor: Double): Double {
+        val now = System.currentTimeMillis()
+        synchronized(cloudWindowLock) {
+            if (cloudFactorWindow.isEmpty() || now - lastCloudSampleMs >= 1000L) {
+                if (cloudFactorWindow.size >= CLOUD_FACTOR_WINDOW_SIZE) {
+                    cloudFactorWindow.removeFirst()
+                }
+                cloudFactorWindow.addLast(currentFactor)
+                lastCloudSampleMs = now
+            }
+            return cloudFactorWindow.average()
+        }
+    }
+
+    private fun resetCloudFactorWindow() {
+        synchronized(cloudWindowLock) {
+            cloudFactorWindow.clear()
+            lastCloudSampleMs = 0L
+        }
+    }
+
     private fun checkMidnightReset() {
         val today = currentDateString()
         if (today != currentStatsDate) {
             currentStatsDate = today
             cachedYieldKey = null
+            resetCloudFactorWindow()
         }
     }
 
@@ -532,13 +569,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startRecording() {
         if (_uiState.value.isRecording) return
-        activeRecordingSamples.clear()
-        recordingStartTimeMs = System.currentTimeMillis()
+        val startMs = System.currentTimeMillis()
+        val session = recordingManager.beginRecording(startMs) ?: return
+        activeRecordingSession = session
+        recordingStartTimeMs = startMs
         captureRecordingSample()
         _uiState.update {
             it.copy(
                 isRecording = true,
-                recordingSampleCount = activeRecordingSamples.size,
+                recordingSampleCount = session.rowCount,
                 recordingElapsedSeconds = 0,
                 recentlySavedRecording = null
             )
@@ -547,11 +586,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         recordingJob = viewModelScope.launch {
             while (isActive) {
                 delay(1000)
+                val currentSession = activeRecordingSession ?: break
                 captureRecordingSample()
                 val elapsedSec = ((System.currentTimeMillis() - recordingStartTimeMs) / 1000L).toInt()
                 _uiState.update {
                     it.copy(
-                        recordingSampleCount = activeRecordingSamples.size,
+                        recordingSampleCount = currentSession.rowCount,
                         recordingElapsedSeconds = elapsedSec
                     )
                 }
@@ -560,21 +600,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopRecording(): SavedRecording? {
-        if (!_uiState.value.isRecording) return null
+        val session = activeRecordingSession
+        if (!_uiState.value.isRecording && session == null) return null
         recordingJob?.cancel()
         recordingJob = null
-        val saved = recordingManager.saveRecording(
-            samples = activeRecordingSamples.toList(),
-            timestampMs = recordingStartTimeMs
-        )
-        activeRecordingSamples.clear()
+        activeRecordingSession = null
+        val saved = session?.let { recordingManager.finishRecording(it) }
         refreshRecordings()
         _uiState.update {
             it.copy(
                 isRecording = false,
                 recordingSampleCount = 0,
                 recordingElapsedSeconds = 0,
-                recentlySavedRecording = saved
+                recentlySavedRecording = saved ?: it.recentlySavedRecording
             )
         }
         return saved
@@ -606,13 +644,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun captureRecordingSample() {
+        val session = activeRecordingSession ?: return
         val state = _uiState.value
-        activeRecordingSamples.add(
-            SolarRecordingSample(
+        recordingManager.appendSample(
+            session = session,
+            sample = SolarRecordingSample(
                 timestampMs = System.currentTimeMillis(),
                 lux = state.effectiveLux,
                 irradianceWm2 = state.poaIrradiance,
-                meterReadingWm2 = null,
                 tiltDeg = state.currentTiltDeg,
                 directionDeg = state.currentAzimuthDeg,
                 currentA = state.electricalMetrics.impA,
@@ -639,6 +678,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDiffuserMode(enabled: Boolean) {
         _uiState.update { current ->
             if (current.isDiffuserMode == enabled) return@update current
+            resetCloudFactorWindow()
             val stateWithToggle = current.copy(isDiffuserMode = enabled)
             recalculateMetrics(
                 state = stateWithToggle,
@@ -679,6 +719,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         bareLastCalibrationErrorPercent = result.preCalibrationErrorPercent
                     )
                 }
+                resetCloudFactorWindow()
                 val updated = recalculateMetrics(
                     withGain,
                     withGain.rawSensorLux,
@@ -712,6 +753,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     bareLastCalibrationErrorPercent = null
                 )
             }
+            resetCloudFactorWindow()
             val updated = recalculateMetrics(
                 resetState,
                 resetState.rawSensorLux,
@@ -917,5 +959,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_LOCKED_AZIMUTH = "locked_panel_azimuth"
         private const val KEY_IS_MANUAL_LAT = "is_manual_latitude"
         private const val KEY_MANUAL_LAT = "manual_latitude_deg"
+        private const val CLOUD_FACTOR_WINDOW_SIZE = 30
     }
 }

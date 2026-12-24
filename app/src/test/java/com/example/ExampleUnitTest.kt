@@ -339,11 +339,10 @@ class ExampleUnitTest {
 
     @Test
     fun testRecordingCsvColumnsAndFormatting() {
-        val sampleWithMeter = com.example.data.SolarRecordingSample(
+        val sample = com.example.data.SolarRecordingSample(
             timestampMs = 1766563200000L,
             lux = 85000.0,
             irradianceWm2 = 800.0,
-            meterReadingWm2 = 850.0,
             tiltDeg = 28.5f,
             directionDeg = 181.2f,
             currentA = 10.25,
@@ -353,20 +352,17 @@ class ExampleUnitTest {
             calibrationGain = 1.05f,
             panelName = "Home, Rooftop"
         )
-        val csv = com.example.data.RecordingCsvFormatter.buildCsvContent(listOf(sampleWithMeter))
+        val csv = com.example.data.RecordingCsvFormatter.buildCsvContent(listOf(sample))
         val lines = csv.trim().lines()
         assertEquals(2, lines.size)
         assertEquals(
-            "time,lux,irradiance,meter reading,error %,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel",
+            "time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel",
             lines[0]
         )
         assertTrue("Expected escaped panel name in CSV row", lines[1].endsWith(",\"Home, Rooftop\""))
         assertTrue("Expected diffuser ON in CSV row", lines[1].contains(",ON,1.05,"))
-        // |800 - 850| / 850 * 100 = 5.88 -> 5.9
-        assertTrue("Expected computed error % (5.9) in CSV row: ${lines[1]}", lines[1].contains(",850.0,5.9,"))
-
-        val sampleWithoutMeter = sampleWithMeter.copy(meterReadingWm2 = null)
-        val rowNoMeter = com.example.data.RecordingCsvFormatter.formatCsvRow(sampleWithoutMeter)
-        assertTrue("Expected empty meter and error % columns when meter omitted: $rowNoMeter", rowNoMeter.contains(",800.0,,,28.5,"))
+        assertTrue("Expected irradiance and tilt directly adjacent: ${lines[1]}", lines[1].contains(",800.0,28.5,"))
+        assertFalse("error % column must be removed", lines[0].contains("error"))
+        assertFalse("meter reading column must be removed", lines[0].contains("meter"))
     }
 }
