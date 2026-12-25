@@ -646,6 +646,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun captureRecordingSample() {
         val session = activeRecordingSession ?: return
         val state = _uiState.value
+        val recordedLat = if (state.isLocationAcquired || state.isManualLatitude) state.latitudeDeg else null
+        val recordedLon = if (state.isLocationAcquired) state.longitudeDeg else null
         recordingManager.appendSample(
             session = session,
             sample = SolarRecordingSample(
@@ -659,7 +661,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 powerW = state.electricalMetrics.livePowerW,
                 isDiffuserOn = state.isDiffuserMode,
                 calibrationGain = state.calibrationGain,
-                panelName = state.selectedPanel.name
+                panelName = state.selectedPanel.name,
+                latitudeDeg = recordedLat,
+                longitudeDeg = recordedLon
             )
         )
     }

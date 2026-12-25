@@ -22,7 +22,9 @@ data class SolarRecordingSample(
     val powerW: Double,
     val isDiffuserOn: Boolean,
     val calibrationGain: Float,
-    val panelName: String
+    val panelName: String,
+    val latitudeDeg: Double? = null,
+    val longitudeDeg: Double? = null
 )
 
 data class SavedRecording(
@@ -72,18 +74,27 @@ class RecordingSession internal constructor(
 
 object RecordingCsvFormatter {
     const val CSV_HEADER =
-        "time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel"
+        "date,time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel,latitude,longitude"
+
+    private val dateFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    }
 
     private val timeFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        SimpleDateFormat("HH:mm:ss", Locale.US)
     }
 
     fun formatCsvRow(sample: SolarRecordingSample): String {
-        val time = timeFormat.get()!!.format(Date(sample.timestampMs))
+        val sampleDate = Date(sample.timestampMs)
+        val date = dateFormat.get()!!.format(sampleDate)
+        val time = timeFormat.get()!!.format(sampleDate)
         val diffuserStr = if (sample.isDiffuserOn) "ON" else "OFF"
         val escapedPanel = escapeCsv(sample.panelName)
+        val latStr = sample.latitudeDeg?.let { String.format(Locale.US, "%.5f", it) } ?: ""
+        val lonStr = sample.longitudeDeg?.let { String.format(Locale.US, "%.5f", it) } ?: ""
 
         return listOf(
+            date,
             time,
             String.format(Locale.US, "%.1f", sample.lux),
             String.format(Locale.US, "%.1f", sample.irradianceWm2),
@@ -94,7 +105,9 @@ object RecordingCsvFormatter {
             String.format(Locale.US, "%.1f", sample.powerW),
             diffuserStr,
             String.format(Locale.US, "%.2f", sample.calibrationGain),
-            escapedPanel
+            escapedPanel,
+            latStr,
+            lonStr
         ).joinToString(",")
     }
 

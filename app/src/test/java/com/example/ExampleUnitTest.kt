@@ -350,19 +350,29 @@ class ExampleUnitTest {
             powerW = 318.8,
             isDiffuserOn = true,
             calibrationGain = 1.05f,
-            panelName = "Home, Rooftop"
+            panelName = "Home, Rooftop",
+            latitudeDeg = 17.38504,
+            longitudeDeg = 78.48667
         )
         val csv = com.example.data.RecordingCsvFormatter.buildCsvContent(listOf(sample))
         val lines = csv.trim().lines()
         assertEquals(2, lines.size)
         assertEquals(
-            "time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel",
+            "date,time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel,latitude,longitude",
             lines[0]
         )
-        assertTrue("Expected escaped panel name in CSV row", lines[1].endsWith(",\"Home, Rooftop\""))
+        assertTrue(
+            "Expected escaped panel name and coordinates in CSV row: ${lines[1]}",
+            lines[1].endsWith(",\"Home, Rooftop\",17.38504,78.48667")
+        )
         assertTrue("Expected diffuser ON in CSV row", lines[1].contains(",ON,1.05,"))
         assertTrue("Expected irradiance and tilt directly adjacent: ${lines[1]}", lines[1].contains(",800.0,28.5,"))
+        assertTrue("Expected separate date and time columns with colon in time: ${lines[1]}", lines[1].matches(Regex("^\\d{4}-\\d{2}-\\d{2},\\d{2}:\\d{2}:\\d{2},.*")))
         assertFalse("error % column must be removed", lines[0].contains("error"))
         assertFalse("meter reading column must be removed", lines[0].contains("meter"))
+
+        val sampleNoCoords = sample.copy(latitudeDeg = null, longitudeDeg = null)
+        val rowNoCoords = com.example.data.RecordingCsvFormatter.formatCsvRow(sampleNoCoords)
+        assertTrue("Expected empty lat/lon when unavailable: $rowNoCoords", rowNoCoords.endsWith(",\"Home, Rooftop\",,"))
     }
 }

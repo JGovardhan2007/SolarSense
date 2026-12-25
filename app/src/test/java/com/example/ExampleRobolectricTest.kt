@@ -105,7 +105,7 @@ class ExampleRobolectricTest {
         val inProgressLines = inProgressFiles!![0].readLines()
         assertEquals(2, inProgressLines.size)
         assertEquals(
-            "time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel",
+            "date,time,lux,irradiance,tilt,direction,current,voltage,power,diffuser on/off,calibration gain,panel,latitude,longitude",
             inProgressLines[0]
         )
 
